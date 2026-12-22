@@ -1,0 +1,29 @@
+runConfig:
+  minInstances: 0
+  maxInstances: 2
+  concurrency: 80
+  cpu: 1
+  memoryMiB: 512
+
+env:
+  - variable: APP_URL
+    value: https://replace-with-apphosting-url.hosted.app
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: SIM_SPEED
+    value: "1"
+    availability:
+      - RUNTIME
+  - variable: LLM_PROVIDER
+    value: google
+    availability:
+      - RUNTIME
+  - variable: LLM_MODEL
+    value: gemini-2.5-flash
+    availability:
+      - RUNTIME
+  - variable: LLM_API_KEY
+    secret: LLM_API_KEY
+    availability:
+      - RUNTIME

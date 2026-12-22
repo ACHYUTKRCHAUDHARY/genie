@@ -1,0 +1,27 @@
+# Dependencies & build
+node_modules/
+.next/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Firebase local artifacts
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+.firebase/
+
+# Local zip archives
+*.zip
+
+# Markdown docs (kept locally, not pushed)
+*.md
+
+# OS / editor
+.DS_Store
+Thumbs.db

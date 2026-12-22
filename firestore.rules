@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// All Firestore access goes through server-side firebase-admin only.
+// Client reads and writes are denied unconditionally.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

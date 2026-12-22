@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.7.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Type check
+        run: pnpm typecheck
+
+      # Phase 1 note: Once Firestore/Auth emulator integration tests land,
+      # install Java (actions/setup-java@v4, temurin 21) and firebase-tools,
+      # then wrap tests with:
+      #   firebase emulators:exec --only auth,firestore "pnpm test"
+      # Keep Phase 0 free of Firebase project/secrets requirements.
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build

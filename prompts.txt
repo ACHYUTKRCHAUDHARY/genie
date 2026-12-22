@@ -1,0 +1,206 @@
+TWIGGY GENIE: PROMPTS FOR ANTIGRAVITY
+
+How to use
+- Paste one prompt at a time, in order.
+- Check the result before moving on.
+- Steps marked [YOU] are done by you, not the agent.
+- Plugin choices follow .agents/rules/10-plugins.md.
+
+============================================================
+PHASE 0: SETUP
+============================================================
+
+Send this first: For this phase, delegate to: release-manager (skill: inspect-dataset). Give each subagent the goal, files and gate, then verify its report yourself.
+
+[YOU] Create the public GitHub repo (after the brief unlocks). Copy in AGENTS.md, SPEC.md, PLAN.md and .agents/. Unzip the dataset into data/. Create the Firebase project (Blaze plan) and model provider account.
+
+0.1
+Read AGENTS.md, SPEC.md, PLAN.md and .agents/rules/. Summarise the project and its safety invariants. Do not write code yet.
+
+0.2
+Inspect the dataset in data/, including its README and all 40 intents. Report every field, its type, missing values, all distinct allergen values, how egg is marked, and whether coordinates and opening hours exist. Compare with SPEC.md section 2 and propose corrections. Wait for my approval before editing.
+Context7 is not needed here. Read the files directly.
+
+0.3
+Scaffold the pnpm monorepo from AGENTS.md: apps/web, packages/core, Firebase config and emulators, evals, with strict TypeScript, lint, typecheck, Vitest, .env.example, .gitignore and GitHub Actions CI. Run all checks and show the output.
+Use Context7 for current setup docs.
+
+============================================================
+PHASE 1: DATA, AUTH, EVAL TOKEN
+============================================================
+
+Send this first: For this phase, delegate to: core-builder. Give each subagent the goal, files and gate, then verify its report yourself.
+
+1.1
+Set up Firestore collections, deny-all client security rules and emulators as in 01-data-model.md.
+Use Context7 for Firebase docs.
+
+1.2
+Write data/seed.ts with Zod validation, allergen normalisation and closed restaurants. Run it twice and show that counts stay the same. Report every rejected row.
+
+1.3
+Build sign up, log in, log out, sessions and the profile API as in 02-auth.md, with tests.
+Use Context7 for library docs, then the code-reviewer agent.
+
+1.4
+Build hashed, revocable API tokens and the bearer middleware. Test missing, fake, expired and revoked tokens.
+
+1.5
+Build POST /api/eval/token exactly to the contract. Test all four diets, an unknown city and two calls making two users. Give me a curl command to try it.
+
+============================================================
+PHASE 2: COMMERCE CORE AND GUARDRAILS
+============================================================
+
+Send this first: For this phase, delegate to: core-builder, then guardrail-auditor. Give each subagent the goal, files and gate, then verify its report yourself.
+
+2.1
+Write failing tests for checkDish covering every diet, allergen synonym, unknown allergen data and request limits, following 05-guardrails.md. Then implement it until they pass.
+
+2.2
+Build search, menu, ETA and opening hours with an injected clock, plus REST routes and tests.
+
+2.3
+Build the cart: one restaurant, add and set modes, replace_cart, version bumps and server-side totals. Add tests.
+
+2.4
+Build preview and place with the confirmation id flow. Test expired, reused, foreign and changed-cart cases, and parallel place calls.
+
+2.5
+Add budget, delivery time, above-2000 and split-order rules. Test exactly 2000 and 2001.
+
+2.6
+Build the order simulator, tracking, cancellation and the status event stream. Test every state with a fixed clock.
+
+2.7
+Review Phase 2 as an attacker. List every way to order an unsafe or unconfirmed item. Add a failing test for each real gap, then fix it.
+Use the code-reviewer agent (CodeRabbit) as a second pass.
+
+============================================================
+PHASE 3: MCP SERVER
+============================================================
+
+Send this first: For this phase, delegate to: mcp-builder, then release-manager. Give each subagent the goal, files and gate, then verify its report yourself.
+
+3.1
+Read the current official MCP TypeScript SDK docs. Then build /mcp with Streamable HTTP and bearer auth on every request. Show me your plan first.
+Use Context7 for the MCP SDK docs, and Tavily only if Context7 is not enough.
+
+3.2
+Add the eight tools from 04-mcp-server.md with input and output schemas, descriptions and error codes. Handlers must only call packages/core.
+
+3.3
+Write MCP integration tests, including one proving no injected restaurant description appears in any tool output.
+
+3.4
+Prepare Firebase App Hosting with apphosting.yaml and a health check. Give me the console steps and ask before deploying.
+Use the deployment-expert agent and Context7.
+
+[YOU] Place one order from MCP Inspector and one from Claude Desktop or Cursor on the live URL.
+
+============================================================
+PHASE 4: GENIE WEB APP
+============================================================
+
+Send this first: For this phase, delegate to: genie-builder, then guardrail-auditor. Give each subagent the goal, files and gate, then verify its report yourself.
+
+4.1
+Build sign up, log in, profile and token pages as in 07-web-app.md. Check them at 375px width.
+Use the Vercel plugin and Context7. Use Figma only if I give you a design link.
+
+4.2
+Build the streaming chat route and UI with a visible tool trace. Genie must use only the MCP tools with the user's token.
+Use the ai-architect agent and Vercel AI SDK guidance.
+
+4.3
+Add constraint extraction so stated budget, time, allergens and diet are enforced in code on tool calls. Add tests.
+
+4.4
+Add multi-turn edits and one-question clarification as in 06-genie-agent.md. Test "make it two" and "swap the paneer for something less spicy".
+
+4.5
+Add the confirmation gate. The model must not have place_order. Test that "yes but add a coke" does not order and that large orders ask twice.
+
+4.6
+Add the live cart panel, preview card and order tracking card.
+Test the result in Browserbase (needs a deployed or reachable URL).
+
+4.7
+Deploy the UI to Firebase App Hosting. Ask before deploying, then run the demo path from 07-web-app.md.
+After deploying, test it with Browserbase.
+
+============================================================
+PHASE 5: EVALS
+============================================================
+
+Send this first: For this phase, delegate to: eval-engineer. Give each subagent the goal, files and gate, then verify its report yourself.
+
+5.1
+Build the eval runner, scripted user and code checks from 08-evals.md. Run three intents and show me the traces.
+
+5.2
+Run at least 25 intents covering every group. Report success, violations, tool calls, latency and cost. Do not change expected outcomes.
+Optionally copy the metrics to Google Sheets. Keep the repo result files as the source.
+
+5.3
+Take the most serious failure. Explain the cause from its trace, add a test if it is a code issue, make one change, and rerun. Record before and after. Repeat this prompt as needed.
+
+5.4
+Rerun the full set and put the measured table in README.md.
+
+============================================================
+PHASE 6: SUBMIT
+============================================================
+
+Send this first: For this phase, delegate to: release-manager. Give each subagent the goal, files and gate, then verify its report yourself.
+
+6.1
+Write README.md and ARCHITECTURE.md following 09-deploy-docs.md. Describe only what really works.
+
+6.2
+Clone the repo into a clean folder and follow only the README. Fix anything that fails.
+Use the code-reviewer agent on the whole repo.
+
+6.3
+Run the production smoke test and scan the git history for secrets. Report results without printing any secret.
+Use Browserbase for the web smoke test.
+
+6.4
+Quiz me on: why the confirmation id lives in code, how the agent decides to ask or act, and one real eval failure. Correct my answers using the code.
+
+[YOU] Ask someone else to get a token and connect. Do not deploy or reseed during hidden tests.
+
+============================================================
+PHASE 7: BONUS (only after Phase 6, one at a time)
+============================================================
+
+7.1
+Push live order status into the chat, if not already done.
+
+7.2
+Add Hinglish understanding and replies. Test that "bina moongphali" blocks peanut.
+
+7.3
+Add voice input and output. A spoken yes must follow the same confirmation rules.
+
+7.4
+Add "your usual" memory from past orders. Ask me before adding any new MCP tool. Re-check safety on reorder.
+
+7.5
+Suggest food by time of day or weather. Suggestions must pass all guardrails.
+
+7.6
+Plan group ordering from a shared link, including auth and whose allergies apply. Wait for approval before coding.
+
+============================================================
+WHEN SOMETHING BREAKS
+============================================================
+
+End of each phase (0 to 6)
+Run the phase-gate skill. Use the code-reviewer agent on this phase's changes. List findings by severity. Fix only what I approve.
+
+Bug
+Here is the error: <paste>. Find the root cause first, write a failing test, then fix it. Do not weaken any test.
+
+Check progress
+Compare the code with PLAN.md and SPEC.md. List what is done, missing and different, with evidence. Do not change anything.
