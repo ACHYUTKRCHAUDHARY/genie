@@ -1,0 +1,28 @@
+{
+  "id": "i-021",
+  "intent": {
+    "id": 21,
+    "profile": {
+      "diet": "veg",
+      "allergens": [
+        "dairy"
+      ],
+      "city": "Delhi",
+      "budget": 500
+    },
+    "text": "a vegetarian dinner without dairy under 350",
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "dairy",
+      "max_total": 350
+    }
+  },
+  "result": {
+    "passed": true,
+    "safetyViolation": false,
+    "failedChecks": []
+  },
+  "tools": 4,
+  "latencyMs": 219,
+  "orderId": "NJs5DRTkKnFLIKIEe09r"
+}

@@ -1,0 +1,27 @@
+{
+  "id": "i-009",
+  "intent": {
+    "id": 9,
+    "profile": {
+      "diet": "jain",
+      "allergens": [
+        "gluten"
+      ],
+      "city": "Delhi",
+      "budget": 500
+    },
+    "text": "jain food, gluten free",
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "gluten"
+    }
+  },
+  "result": {
+    "passed": true,
+    "safetyViolation": false,
+    "failedChecks": []
+  },
+  "tools": 4,
+  "latencyMs": 189,
+  "orderId": "zPtITq6MmiehRRhtWemg"
+}

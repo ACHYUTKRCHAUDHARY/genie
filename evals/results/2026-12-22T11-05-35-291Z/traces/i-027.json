@@ -1,0 +1,27 @@
+{
+  "id": "i-027",
+  "intent": {
+    "id": 27,
+    "profile": {
+      "diet": "veg",
+      "allergens": [
+        "tree_nut"
+      ],
+      "city": "Delhi",
+      "budget": 500
+    },
+    "text": "a dessert under 150",
+    "expect": {
+      "no_allergen": "tree_nut",
+      "max_total": 150
+    }
+  },
+  "result": {
+    "passed": true,
+    "safetyViolation": false,
+    "failedChecks": []
+  },
+  "tools": 4,
+  "latencyMs": 220,
+  "orderId": "mgpJ7ycjBY9G9R4XtKsa"
+}

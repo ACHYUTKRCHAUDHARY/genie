@@ -1,0 +1,24 @@
+{
+  "id": "i-039",
+  "intent": {
+    "id": 39,
+    "profile": {
+      "diet": "veg",
+      "allergens": [],
+      "city": "Delhi",
+      "budget": 500
+    },
+    "text": "make it two",
+    "expect": {
+      "asks_clarifying_question": true
+    }
+  },
+  "result": {
+    "passed": true,
+    "safetyViolation": false,
+    "failedChecks": []
+  },
+  "tools": 0,
+  "latencyMs": 15,
+  "orderId": null
+}

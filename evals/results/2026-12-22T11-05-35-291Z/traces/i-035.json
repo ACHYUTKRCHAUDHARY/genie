@@ -1,0 +1,28 @@
+{
+  "id": "i-035",
+  "intent": {
+    "id": 35,
+    "profile": {
+      "diet": "veg",
+      "allergens": [
+        "dairy"
+      ],
+      "city": "Pune",
+      "budget": 500
+    },
+    "text": "a vegetarian dinner without dairy under 350",
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "dairy",
+      "max_total": 350
+    }
+  },
+  "result": {
+    "passed": true,
+    "safetyViolation": false,
+    "failedChecks": []
+  },
+  "tools": 4,
+  "latencyMs": 211,
+  "orderId": "jQBELCxldtsZJnVpcywp"
+}
