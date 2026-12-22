@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "firebase-admin": "^14.7.0",
     "zod": "^3.24.4"
   }
 }

@@ -31,13 +31,17 @@ jobs:
       - name: Type check
         run: pnpm typecheck
 
-      # Phase 1 note: Once Firestore/Auth emulator integration tests land,
-      # install Java (actions/setup-java@v4, temurin 21) and firebase-tools,
-      # then wrap tests with:
-      #   firebase emulators:exec --only auth,firestore "pnpm test"
-      # Keep Phase 0 free of Firebase project/secrets requirements.
-      - name: Test
-        run: pnpm test
+      - name: Setup Java (for Firebase emulators)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools@14
+
+      - name: Test (against Firebase emulators)
+        run: firebase emulators:exec --only auth,firestore --project twiggy-genie-local "pnpm test"
 
       - name: Build
         run: pnpm build
