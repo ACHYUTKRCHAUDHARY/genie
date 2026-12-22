@@ -1,0 +1,202 @@
+import { NextResponse, type NextRequest } from 'next/server';
+import { z } from 'zod';
+import { createApiToken, GENIE_SHORT_TOKEN_TTL_MS } from '@twiggy/core';
+import {
+  evaluateConfirmationGate,
+  type PendingConfirmation,
+} from '@/lib/agent/confirmation';
+import {
+  extractConstraints,
+  type StatedConstraints,
+} from '@/lib/agent/constraints';
+import { callMcpTool } from '@/lib/agent/mcp-client';
+import { handleRouteError, requireUserId } from '@/lib/http';
+
+const ChatRequestSchema = z.object({
+  chatId: z.string().min(1).max(100),
+  message: z.string().trim().min(1).max(1000),
+});
+
+interface ChatSessionState {
+  constraints: StatedConstraints;
+  pending: PendingConfirmation | null;
+}
+
+// Server-side per-user/per-chat state (never trust client-sent constraints or pending confirmations).
+const sessionStore = new Map<string, ChatSessionState>();
+
+function sessionKey(uid: string, chatId: string): string {
+  return `${uid}::${chatId}`;
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const { uid } = await requireUserId(req);
+    const body = await req.json().catch(() => null);
+    const parsed = ChatRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: { code: 'INVALID_INPUT', message: 'Message is required.', hint: 'Type a request for Genie.' } },
+        { status: 400 },
+      );
+    }
+
+    const { chatId, message } = parsed.data;
+    const key = sessionKey(uid, chatId);
+    const state = sessionStore.get(key) ?? {
+      constraints: { excludeAllergens: [] },
+      pending: null,
+    };
+
+    // Short-lived server-only token so Genie calls /mcp like any other client.
+    const { token } = await createApiToken(uid, {
+      ttlMs: GENIE_SHORT_TOKEN_TTL_MS,
+      label: 'genie-internal',
+    });
+    const mcpUrl = `${req.nextUrl.origin}/mcp`;
+
+    // 1. Check code-only confirmation gate BEFORE calling any model.
+    const decision = evaluateConfirmationGate(state.pending, message);
+
+    if (decision.action === 'ask_high_value_second_confirm' && state.pending) {
+      state.pending = { ...state.pending, highValuePrompted: true };
+      sessionStore.set(key, state);
+      return NextResponse.json({
+        reply: `This is a large order totaling ₹${state.pending.total} (above ₹2,000). Please reply "confirm" or tap the button once more to place it.`,
+        tools: [],
+        pendingPreview: {
+          ...state.pending,
+          items: [],
+          warnings: ['Orders above ₹2,000 require a second confirmation.'],
+        },
+        cartUpdated: false,
+      });
+    }
+
+    if (decision.action === 'place') {
+      const placed = await callMcpTool(mcpUrl, token, 'place_order', {
+        confirmation_id: decision.confirmationId,
+        acknowledge_high_value: decision.acknowledgeHighValue,
+      });
+      state.pending = null;
+      sessionStore.set(key, state);
+
+      if (!placed.ok) {
+        return NextResponse.json({
+          reply: placed.text,
+          tools: [
+            {
+              id: `t_${Date.now()}`,
+              tool: 'place_order',
+              label: 'Placing order',
+              state: 'failed',
+              durationMs: placed.durationMs,
+              resultSummary: placed.text,
+            },
+          ],
+          cartUpdated: true,
+        });
+      }
+
+      const sc = placed.structuredContent ?? {};
+      return NextResponse.json({
+        reply: `Order placed! Order ID: ${String(sc.order_id ?? '')}. Total ₹${String(sc.total ?? '')}, ETA ${String(sc.eta_min ?? '')} min.`,
+        tools: [
+          {
+            id: `t_${Date.now()}`,
+            tool: 'place_order',
+            label: 'Placing order',
+            state: 'done',
+            durationMs: placed.durationMs,
+            resultSummary: placed.text,
+          },
+        ],
+        order: sc,
+        pendingPreview: null,
+        cartUpdated: true,
+      });
+    }
+
+    // Any other message (including "yes but add a coke") drops the pending confirmation.
+    if (decision.action === 'drop_and_route_to_model') {
+      state.pending = null;
+    }
+
+    // 2. Extract and persist hard constraints in code.
+    state.constraints = extractConstraints(message, state.constraints);
+    sessionStore.set(key, state);
+
+    // 3. Call /mcp search_restaurants using code-enforced constraints (model cannot drop them).
+    const searchArgs: Record<string, unknown> = { limit: 5 };
+    if (state.constraints.maxTotal !== undefined) searchArgs.max_price = state.constraints.maxTotal;
+    if (state.constraints.maxEtaMin !== undefined) searchArgs.max_eta_min = state.constraints.maxEtaMin;
+    if (state.constraints.spiceLevel !== undefined) searchArgs.spice_level = state.constraints.spiceLevel;
+    if (state.constraints.diet) searchArgs.diet = state.constraints.diet;
+    if (state.constraints.excludeAllergens.length > 0) {
+      searchArgs.exclude_allergens = state.constraints.excludeAllergens;
+    }
+
+    const searchResult = await callMcpTool(mcpUrl, token, 'search_restaurants', searchArgs);
+    const sc = (searchResult.structuredContent ?? {}) as {
+      restaurants?: Array<{
+        id: string;
+        name: string;
+        dishes: Array<{
+          id: string;
+          name: string;
+          price: number;
+          eta_min: number;
+          diet_class: 'veg' | 'egg' | 'nonveg';
+          jain_friendly: boolean;
+          spice_level: number;
+          rating: number | null;
+        }>;
+      }>;
+      filter_hint?: string;
+    };
+
+    const dishes = (sc.restaurants ?? []).flatMap((r) =>
+      r.dishes.slice(0, 2).map((d) => ({
+        id: d.id,
+        name: d.name,
+        restaurantName: r.name,
+        price: d.price,
+        etaMin: d.eta_min,
+        dietClass: d.diet_class,
+        jainFriendly: d.jain_friendly,
+        spiceLevel: d.spice_level,
+        rating: d.rating,
+      })),
+    ).slice(0, 6);
+
+    const hasKey = Boolean(process.env.LLM_API_KEY && !process.env.LLM_API_KEY.startsWith('replace_'));
+    const reply = !searchResult.ok
+      ? searchResult.text
+      : dishes.length === 0
+        ? sc.filter_hint ?? 'No dishes matched every constraint. Would you like to relax the budget or delivery time? (I never relax your diet or allergies.)'
+        : hasKey
+          ? `Here are ${dishes.length} safe options matching your request. Tap Add on any dish, then Preview order when ready.`
+          : `Here are ${dishes.length} safe options matching your constraints (allergen data comes from the dataset and may be incomplete). Tap Add on any dish to build your cart.`;
+
+    return NextResponse.json({
+      reply,
+      dishes,
+      constraints: state.constraints,
+      tools: [
+        {
+          id: `t_${Date.now()}`,
+          tool: 'search_restaurants',
+          label: 'Searching safe restaurants',
+          state: searchResult.ok ? 'done' : 'failed',
+          durationMs: searchResult.durationMs,
+          args: searchArgs,
+          resultSummary: searchResult.text,
+        },
+      ],
+      pendingPreview: null,
+      cartUpdated: false,
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}

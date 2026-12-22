@@ -1,0 +1,111 @@
+@import "tailwindcss";
+
+/* Option 1: Warm Spice Market — CSS variables for light & dark themes */
+:root {
+  --bg: #fbf8f4;
+  --surface: #ffffff;
+  --surface-muted: #f3ede5;
+  --border: #ece5dc;
+  --text: #1e1a16;
+  --text-muted: #685d52;
+  --accent: #e05a2b;
+  --accent-hover: #c94b1f;
+  --accent-soft: #fcece5;
+  --accent-text: #ffffff;
+  --veg: #1b8a4b;
+  --egg: #c2820a;
+  --nonveg: #c93b2b;
+  --danger-bg: #fef2f2;
+  --danger-text: #b91c1c;
+  --danger-border: #fecaca;
+  --warn-bg: #fffbeb;
+  --warn-text: #92400e;
+  --warn-border: #fde68a;
+  --shadow-sm: 0 1px 2px rgba(30, 26, 22, 0.06), 0 1px 3px rgba(30, 26, 22, 0.04);
+  --shadow-md: 0 8px 24px rgba(30, 26, 22, 0.08), 0 2px 6px rgba(30, 26, 22, 0.04);
+  --shadow-lift: 0 16px 36px rgba(224, 90, 43, 0.12), 0 4px 10px rgba(30, 26, 22, 0.06);
+  --radius-card: 12px;
+  --radius-pill: 9999px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141210;
+    --surface: #1e1a17;
+    --surface-muted: #26211d;
+    --border: #2e2823;
+    --text: #f7f3ee;
+    --text-muted: #b0a498;
+    --accent: #f27a4e;
+    --accent-hover: #f58e66;
+    --accent-soft: #311d15;
+    --accent-text: #141210;
+    --veg: #38b86d;
+    --egg: #e5a930;
+    --nonveg: #ea5c4d;
+    --danger-bg: #2c1515;
+    --danger-text: #fca5a5;
+    --danger-border: #5a2222;
+    --warn-bg: #2b210e;
+    --warn-text: #fcd34d;
+    --warn-border: #594318;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
+    --shadow-lift: 0 18px 40px rgba(0, 0, 0, 0.6);
+  }
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-jakarta), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle tactile 3D perspective & depth (respects prefers-reduced-motion) */
+.scene-3d {
+  perspective: 900px;
+}
+
+.card-3d {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-sm);
+  transform-style: preserve-3d;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease;
+}
+
+.card-3d:hover {
+  transform: translateY(-2px) rotateX(1.5deg);
+  box-shadow: var(--shadow-lift);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.card-elevated {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-md);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-3d,
+  .card-3d:hover {
+    transform: none !important;
+    transition: none !important;
+  }
+}
+
+/* Accessible focus rings */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
