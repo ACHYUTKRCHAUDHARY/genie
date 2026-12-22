@@ -1,8 +1,23 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Clock, Flame, Leaf, Send, ShieldCheck, ShoppingBag, Sparkles, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Clock,
+  Dice5,
+  Flame,
+  Info,
+  Leaf,
+  Send,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  X,
+  Zap,
+} from 'lucide-react';
 import { CartPanel, type CartViewData } from './CartPanel';
 import { DishCard, type DishCardItem } from './DishCard';
 import { OrderCard } from './OrderCard';
@@ -27,24 +42,30 @@ interface ProfileSummary {
   defaultBudget: number;
 }
 
-const EXAMPLES = [
+const FILTER_CHIPS = [
+  { id: 'under300', label: 'Under ₹300', icon: Sparkles },
+  { id: 'spicy', label: 'Spicy', icon: Flame },
+  { id: 'jain', label: 'Jain', icon: Leaf },
+  { id: 'fast', label: '< 30 min', icon: Clock },
+  { id: 'peanutFree', label: 'Peanut-free', icon: ShieldCheck },
+  { id: 'dairyFree', label: 'Dairy-free', icon: Zap },
+] as const;
+
+const QUICK_PROMPTS = [
   { text: 'Something spicy under ₹300 in 30 minutes, no peanuts', tag: 'Popular' },
   { text: 'Light Jain dinner under ₹350', tag: 'Jain' },
   { text: 'Dairy-free vegetarian meal under ₹400', tag: 'Allergy-safe' },
-];
-
-const QUICK_FILTERS = [
-  { label: 'Under ₹300', prompt: 'Safe options under ₹300', icon: Sparkles },
-  { label: 'Spicy', prompt: 'Something spicy under ₹350', icon: Flame },
-  { label: 'Jain', prompt: 'Jain-friendly dishes under ₹350', icon: Leaf },
-  { label: '< 30 min', prompt: 'Fast delivery in 30 minutes under ₹350', icon: Clock },
 ];
 
 export function GenieShell() {
   const [chatId] = useState(() => `chat_${Date.now()}`);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [activeFilters, setActiveFilters] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+  const [shuffling, setShuffling] = useState(false);
+  const [showAllergenInfo, setShowAllergenInfo] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const [cart, setCart] = useState<CartViewData | null>(null);
   const [cartLoading, setCartLoading] = useState(true);
   const [cartError, setCartError] = useState<string | null>(null);
@@ -55,6 +76,25 @@ export function GenieShell() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [needsAuth, setNeedsAuth] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const heroCopy = useMemo(() => {
+    const h = new Date().getHours();
+    if (h >= 22 || h < 5) {
+      return { eyebrow: 'Late-night Genie', title: 'Midnight munchies, checked.' };
+    }
+    if (h >= 5 && h < 11) {
+      return { eyebrow: 'Morning Genie', title: 'Fresh start, zero guesswork.' };
+    }
+    if (h >= 11 && h < 16) {
+      return { eyebrow: 'Lunch Rush Genie', title: 'Fast lunch before your next call?' };
+    }
+    return { eyebrow: 'Evening Cravings', title: 'What are you craving tonight?' };
+  }, []);
+
+  const flashToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2600);
+  }, []);
 
   const refreshCart = useCallback(async () => {
     setCartError(null);
@@ -87,6 +127,27 @@ export function GenieShell() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, preview]);
+
+  function toggleFilter(id: string) {
+    const next = activeFilters.includes(id)
+      ? activeFilters.filter((f) => f !== id)
+      : [...activeFilters, id];
+    setActiveFilters(next);
+
+    if (next.length === 0) {
+      setInput('');
+      return;
+    }
+    const parts: string[] = [];
+    if (next.includes('spicy')) parts.push('spicy');
+    if (next.includes('jain')) parts.push('Jain');
+    if (next.includes('dairyFree')) parts.push('dairy-free');
+    let prompt = `Order ${parts.join(' ')} dish`.replace(/\s+/g, ' ').trim();
+    if (next.includes('under300')) prompt += ' under ₹300';
+    if (next.includes('fast')) prompt += ' in 30 minutes';
+    if (next.includes('peanutFree')) prompt += ', no peanuts';
+    setInput(prompt);
+  }
 
   async function handleSend(rawText?: string) {
     const text = (rawText ?? input).trim();
@@ -149,9 +210,7 @@ export function GenieShell() {
         },
       ]);
 
-      if (data.cartUpdated) {
-        await refreshCart();
-      }
+      if (data.cartUpdated) await refreshCart();
     } catch {
       setMessages((prev) => [
         ...prev,
@@ -163,7 +222,17 @@ export function GenieShell() {
       ]);
     } finally {
       setSending(false);
+      setShuffling(false);
     }
+  }
+
+  function handleSurpriseMe() {
+    if (sending || shuffling) return;
+    setShuffling(true);
+    const prompt = input.trim() || 'Safe popular dish under ₹350 in 30 minutes';
+    setTimeout(() => {
+      handleSend(prompt);
+    }, 350);
   }
 
   async function handleAddDish(dishId: string) {
@@ -182,6 +251,7 @@ export function GenieShell() {
         return;
       }
       setCart(json);
+      flashToast(`Added to cart • ₹${json.total} total`);
     } finally {
       setAddingId(null);
     }
@@ -281,6 +351,7 @@ export function GenieShell() {
           orderTotal: json.order!.total,
         },
       ]);
+      flashToast('Order confirmed & placed!');
       await refreshCart();
     } finally {
       setConfirming(false);
@@ -290,24 +361,27 @@ export function GenieShell() {
   const itemCount = cart?.items.reduce((s, i) => s + i.quantity, 0) ?? 0;
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="ambient-glow flex min-h-screen flex-col">
       <TopNav showLogout={!needsAuth} />
 
-      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-6 px-4 py-4 pb-28 lg:grid-cols-[1fr_360px] lg:pb-6">
-        {/* Chat column */}
-        <section className="flex flex-col gap-4" aria-label="Genie chat">
+      {toast && (
+        <div className="anim-pop fixed left-1/2 top-20 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium shadow-2xl backdrop-blur-md" style={{ backgroundColor: 'var(--surface)', borderColor: 'rgba(34,197,94,0.45)', color: '#86efac' }}>
+          <Check className="h-4 w-4 shrink-0" style={{ color: 'var(--veg)' }} />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-6 px-4 py-5 pb-28 lg:grid-cols-[1fr_360px] lg:pb-8">
+        <section className="flex flex-col gap-5" aria-label="Genie chat">
           {/* Active safety bar */}
           {profile && (
             <Link
               href="/profile"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-full border px-4 py-2 text-xs transition-colors hover:opacity-90"
-              style={{
-                borderColor: 'var(--border)',
-                backgroundColor: 'var(--surface)',
-              }}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-full border px-4 py-2 text-xs transition-opacity hover:opacity-90"
+              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
             >
               <span className="inline-flex items-center gap-1.5 font-semibold">
-                <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--veg)' }} aria-hidden="true" />
+                <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--veg)' }} />
                 <span className="capitalize">{profile.diet}</span>
                 <span style={{ color: 'var(--text-muted)' }}>·</span>
                 <span>
@@ -318,17 +392,12 @@ export function GenieShell() {
                 <span style={{ color: 'var(--text-muted)' }}>·</span>
                 <span>{profile.city}</span>
               </span>
-              <span className="font-semibold" style={{ color: 'var(--accent)' }}>
-                Edit
-              </span>
+              <span className="font-semibold" style={{ color: 'var(--accent)' }}>Edit</span>
             </Link>
           )}
 
           {needsAuth && (
-            <div
-              className="card-elevated flex flex-wrap items-center justify-between gap-3 p-4 text-sm"
-              style={{ borderColor: 'var(--accent)' }}
-            >
+            <div className="card-elevated flex flex-wrap items-center justify-between gap-3 p-4 text-sm" style={{ borderColor: 'rgba(249,115,22,0.4)' }}>
               <div>
                 <p className="font-bold">Sign in to order with Genie</p>
                 <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -336,43 +405,57 @@ export function GenieShell() {
                 </p>
               </div>
               <div className="flex gap-2">
-                <Link
-                  href="/login"
-                  className="inline-flex min-h-[40px] items-center rounded-full border px-4 text-xs font-semibold"
-                  style={{ borderColor: 'var(--border)' }}
-                >
+                <Link href="/login" className="inline-flex min-h-[40px] items-center rounded-full border px-4 text-xs font-semibold" style={{ borderColor: 'var(--border)' }}>
                   Log in
                 </Link>
-                <Link
-                  href="/signup"
-                  className="inline-flex min-h-[40px] items-center rounded-full px-4 text-xs font-bold"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-text)' }}
-                >
+                <Link href="/signup" className="inline-flex min-h-[40px] items-center rounded-full px-4 text-xs font-bold" style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-text)' }}>
                   Sign up
                 </Link>
               </div>
             </div>
           )}
 
-          {/* Thread */}
           <div className="flex-1 space-y-4" aria-live="polite">
             {messages.length === 0 ? (
-              <div className="scene-3d py-6 text-center sm:py-10">
-                <div
-                  className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl shadow-sm"
-                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                >
-                  <Sparkles className="h-7 w-7" aria-hidden="true" />
+              <div className="scene-3d py-4 text-center sm:py-8">
+                <div className="anim-float mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border shadow-lg" style={{ backgroundColor: 'var(--accent-soft)', borderColor: 'rgba(249,115,22,0.35)', color: 'var(--accent)' }}>
+                  <Sparkles className="h-7 w-7" />
                 </div>
-                <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-                  What are you craving today?
-                </h1>
-                <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  Every dish is verified against your diet, allergies, budget, and delivery ETA before it reaches your cart.
-                </p>
 
+                <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium" style={{ backgroundColor: 'rgba(255,255,255,0.04)', borderColor: 'var(--border)', color: 'var(--accent-hover)' }}>
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full" style={{ backgroundColor: 'var(--veg)' }} />
+                  {heroCopy.eyebrow}
+                </span>
+
+                <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
+                  {heroCopy.title}
+                </h1>
+
+                <div className="relative mx-auto mt-2.5 flex max-w-md items-center justify-center gap-1.5 text-sm" style={{ color: 'var(--text-muted)' }}>
+                  <span>Every dish is checked against your diet, allergies, budget, and ETA.</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllergenInfo((v) => !v)}
+                    aria-label="Allergen data disclaimer"
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:opacity-80"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                  </button>
+                  {showAllergenInfo && (
+                    <div className="anim-pop absolute top-7 z-20 w-72 rounded-xl border p-3 text-left text-xs shadow-2xl" style={{ backgroundColor: 'var(--surface-muted)', borderColor: 'rgba(249,115,22,0.35)', color: 'var(--text)' }}>
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--warn-text)' }} />
+                        <span>
+                          Allergen tags come from the restaurant dataset and may be incomplete. For severe allergies, confirm directly with the restaurant.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick-start prompt cards */}
                 <div className="mx-auto mt-6 grid max-w-lg grid-cols-1 gap-2.5 text-left">
-                  {EXAMPLES.map((ex) => (
+                  {QUICK_PROMPTS.map((ex) => (
                     <button
                       key={ex.text}
                       type="button"
@@ -380,62 +463,39 @@ export function GenieShell() {
                       className="card-3d flex min-h-[52px] items-center justify-between gap-3 px-4 py-3 text-sm font-medium"
                     >
                       <span>“{ex.text}”</span>
-                      <span
-                        className="shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide"
-                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                      >
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-hover)' }}>
                         {ex.tag}
+                        <ChevronRight className="h-3 w-3" />
                       </span>
                     </button>
                   ))}
                 </div>
-
-                <p className="mx-auto mt-5 max-w-sm text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Allergen data comes from the restaurant dataset and may be incomplete. For severe allergies, confirm with the restaurant.
-                </p>
               </div>
             ) : (
               messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`flex flex-col gap-2.5 ${m.role === 'user' ? 'items-end' : 'items-start'}`}
-                >
+                <div key={m.id} className={`flex flex-col gap-2.5 ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
                   <div
-                    className="max-w-[88%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-sm"
+                    className="anim-pop max-w-[88%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-sm"
                     style={
                       m.role === 'user'
                         ? { backgroundColor: 'var(--accent)', color: 'var(--accent-text)' }
-                        : {
-                            backgroundColor: 'var(--surface)',
-                            border: '1px solid var(--border)',
-                            color: 'var(--text)',
-                          }
+                        : { backgroundColor: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--text)' }
                     }
                   >
                     {m.text}
                   </div>
-
                   {m.tools && m.tools.length > 0 && (
                     <div className="w-full max-w-[92%] space-y-1.5">
-                      {m.tools.map((t) => (
-                        <ToolRow key={t.id} entry={t} />
-                      ))}
+                      {m.tools.map((t) => <ToolRow key={t.id} entry={t} />)}
                     </div>
                   )}
-
                   {m.dishes && m.dishes.length > 0 && (
                     <div className="scene-3d grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
                       {m.dishes.map((d) => (
-                        <DishCard
-                          key={d.id}
-                          dish={d}
-                          adding={addingId === d.id}
-                          onAdd={handleAddDish}
-                        />
+                        <DishCard key={d.id} dish={d} adding={addingId === d.id} onAdd={handleAddDish} />
                       ))}
                     </div>
                   )}
-
                   {m.orderId && (
                     <div className="w-full max-w-md">
                       <OrderCard orderId={m.orderId} initialTotal={m.orderTotal} />
@@ -446,45 +506,43 @@ export function GenieShell() {
             )}
 
             {preview && (
-              <div className="max-w-md">
-                <PreviewCard
-                  preview={preview}
-                  submitting={confirming}
-                  onConfirm={handleConfirmOrder}
-                  onCancel={() => setPreview(null)}
-                />
+              <div className="anim-pop max-w-md">
+                <PreviewCard preview={preview} submitting={confirming} onConfirm={handleConfirmOrder} onCancel={() => setPreview(null)} />
               </div>
             )}
 
-            {sending && (
-              <div className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium" style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--text-muted)' }}>
-                <span className="h-2 w-2 animate-pulse rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
-                Genie is checking safe options...
+            {(sending || shuffling) && (
+              <div className="anim-pop shimmer-bg rounded-2xl border p-4 text-xs font-medium" style={{ borderColor: 'rgba(249,115,22,0.35)', color: 'var(--accent-hover)' }}>
+                <div className="flex items-center gap-2">
+                  <span className="h-2.5 w-2.5 animate-ping rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
+                  <span>{shuffling ? 'Spinning safe matches...' : 'Genie is checking safe options via /mcp...'}</span>
+                </div>
               </div>
             )}
             <div ref={bottomRef} />
           </div>
 
-          {/* Quick filters + Sticky Composer */}
-          <div className="sticky bottom-20 space-y-2 lg:bottom-4">
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {QUICK_FILTERS.map((f) => {
+          {/* Live composable filter chips + Glass composer */}
+          <div className="sticky bottom-20 space-y-2.5 lg:bottom-4">
+            <div className="flex flex-wrap items-center justify-center gap-2 lg:justify-start">
+              {FILTER_CHIPS.map((f) => {
                 const Icon = f.icon;
+                const active = activeFilters.includes(f.id);
                 return (
                   <button
-                    key={f.label}
+                    key={f.id}
                     type="button"
-                    disabled={sending}
-                    onClick={() => handleSend(f.prompt)}
-                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors hover:opacity-85 disabled:opacity-50"
+                    onClick={() => toggleFilter(f.id)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-all active:scale-95"
                     style={{
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
+                      backgroundColor: active ? 'var(--accent-soft)' : 'var(--surface)',
+                      borderColor: active ? 'rgba(249,115,22,0.6)' : 'var(--border)',
+                      color: active ? 'var(--accent-hover)' : 'var(--text)',
                     }}
                   >
-                    <Icon className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                    <Icon className="h-3.5 w-3.5" style={{ color: active ? 'var(--accent)' : 'var(--text-muted)' }} />
                     {f.label}
+                    {active && <Check className="h-3 w-3" style={{ color: 'var(--veg)' }} />}
                   </button>
                 );
               })}
@@ -495,30 +553,37 @@ export function GenieShell() {
                 e.preventDefault();
                 handleSend();
               }}
-              className="card-elevated flex items-center gap-2 p-2 backdrop-blur-md"
-              style={{
-                backgroundColor: 'color-mix(in srgb, var(--surface) 92%, transparent)',
-              }}
+              className="card-elevated flex items-center gap-2 p-2 pl-4 backdrop-blur-xl"
+              style={{ backgroundColor: 'rgba(22, 18, 16, 0.92)' }}
             >
-              <label htmlFor="genie-input" className="sr-only">
-                Ask Genie to find or edit food
-              </label>
+              <label htmlFor="genie-input" className="sr-only">Ask Genie to find or edit food</label>
               <input
                 id="genie-input"
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Order something spicy under ₹300..."
-                className="min-h-[44px] flex-1 bg-transparent px-3 text-sm outline-none"
+                placeholder="Order something spicy under ₹300, no peanuts..."
+                className="min-h-[44px] flex-1 bg-transparent text-sm outline-none"
               />
+              <button
+                type="button"
+                onClick={handleSurpriseMe}
+                disabled={sending || shuffling}
+                className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40"
+                style={{ backgroundColor: 'rgba(255,255,255,0.05)', borderColor: 'var(--border)', color: 'var(--accent-hover)' }}
+                title="Pick a safe dish for me"
+              >
+                <Dice5 className={`h-4 w-4 ${shuffling ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Surprise Me</span>
+              </button>
               <button
                 type="submit"
                 disabled={sending || !input.trim()}
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full px-4 text-sm font-bold transition-transform active:scale-95 disabled:opacity-40"
+                className="inline-flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center rounded-xl transition-transform active:scale-95 disabled:opacity-40"
                 style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-text)' }}
                 aria-label="Send message"
               >
-                <Send className="h-4 w-4" aria-hidden="true" />
+                <Send className="h-4 w-4" />
               </button>
             </form>
           </div>
@@ -540,35 +605,34 @@ export function GenieShell() {
         </div>
       </div>
 
-      {/* Mobile bottom cart bar (375px friendly) */}
-      <div className="fixed inset-x-0 bottom-0 z-20 border-t p-3 lg:hidden" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
-        <button
-          type="button"
-          onClick={() => setSheetOpen(true)}
-          className="flex min-h-[48px] w-full items-center justify-between rounded-full px-5 text-sm font-bold shadow-sm"
-          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-text)' }}
-        >
-          <span className="inline-flex items-center gap-2">
-            <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-            {itemCount > 0 ? `${itemCount} item${itemCount === 1 ? '' : 's'} in cart` : 'View cart'}
-          </span>
-          <span className="tabular-nums">₹{cart?.total ?? 0}</span>
-        </button>
-      </div>
+      {/* Floating mobile cart bar (hidden when empty) */}
+      {itemCount > 0 && (
+        <div className="anim-bar-in fixed bottom-4 left-1/2 z-30 w-[calc(100%-2rem)] max-w-md lg:hidden">
+          <button
+            type="button"
+            onClick={() => setSheetOpen(true)}
+            className="flex min-h-[52px] w-full items-center justify-between rounded-2xl px-5 text-sm font-bold shadow-2xl transition-transform active:scale-[0.98]"
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-text)' }}
+          >
+            <span className="inline-flex items-center gap-2">
+              <ShoppingBag className="h-4 w-4" />
+              {itemCount} {itemCount === 1 ? 'item' : 'items'} in cart
+            </span>
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              ₹{cart?.total ?? 0}
+              <ChevronRight className="h-4 w-4" />
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Mobile cart bottom sheet */}
       {sheetOpen && (
-        <div className="fixed inset-0 z-40 flex items-end bg-black/50 lg:hidden" role="dialog" aria-modal="true" aria-label="Cart drawer">
-          <div className="max-h-[85vh] w-full overflow-y-auto rounded-t-2xl p-4" style={{ backgroundColor: 'var(--bg)' }}>
+        <div className="fixed inset-0 z-40 flex items-end bg-black/70 backdrop-blur-sm lg:hidden" role="dialog" aria-modal="true" aria-label="Cart drawer">
+          <div className="anim-pop max-h-[85vh] w-full overflow-y-auto rounded-t-3xl p-4" style={{ backgroundColor: 'var(--bg)', borderTop: '1px solid var(--border)' }}>
             <div className="mb-3 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setSheetOpen(false)}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full border"
-                style={{ borderColor: 'var(--border)' }}
-                aria-label="Close cart"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
+              <button type="button" onClick={() => setSheetOpen(false)} className="inline-flex h-10 w-10 items-center justify-center rounded-full border" style={{ borderColor: 'var(--border)' }} aria-label="Close cart">
+                <X className="h-4 w-4" />
               </button>
             </div>
             <CartPanel
