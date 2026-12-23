@@ -61,6 +61,12 @@ export async function createApiToken(
   };
 }
 
+const TOKEN_CACHE_TTL_MS = 30_000;
+const tokenVerifyCache = new Map<
+  string,
+  { uid: string; tokenExpiresAtMs: number; cacheExpiresAtMs: number }
+>();
+
 export async function verifyBearerToken(
   authHeader: string | null | undefined,
   now: Date = new Date(),
@@ -76,6 +82,16 @@ export async function verifyBearerToken(
   }
 
   const tokenHash = hashToken(rawToken);
+  const nowMs = now.getTime();
+  const cached = tokenVerifyCache.get(tokenHash);
+  if (
+    cached &&
+    nowMs < cached.cacheExpiresAtMs &&
+    nowMs < cached.tokenExpiresAtMs
+  ) {
+    return { uid: cached.uid, tokenHash };
+  }
+
   const [row] = await getDb()
     .select()
     .from(apiTokens)
@@ -92,6 +108,7 @@ export async function verifyBearerToken(
   }
 
   if (row.revokedAt !== null) {
+    tokenVerifyCache.delete(tokenHash);
     throw new AppError(
       'UNAUTHORIZED',
       'This bearer token has been revoked.',
@@ -100,7 +117,8 @@ export async function verifyBearerToken(
     );
   }
 
-  if (row.expiresAt.getTime() <= now.getTime()) {
+  if (row.expiresAt.getTime() <= nowMs) {
+    tokenVerifyCache.delete(tokenHash);
     throw new AppError(
       'UNAUTHORIZED',
       'This bearer token has expired.',
@@ -108,6 +126,12 @@ export async function verifyBearerToken(
       401,
     );
   }
+
+  tokenVerifyCache.set(tokenHash, {
+    uid: row.userId,
+    tokenExpiresAtMs: row.expiresAt.getTime(),
+    cacheExpiresAtMs: nowMs + TOKEN_CACHE_TTL_MS,
+  });
 
   return { uid: row.userId, tokenHash };
 }
@@ -161,4 +185,5 @@ export async function revokeApiToken(
     .update(apiTokens)
     .set({ revokedAt: now })
     .where(eq(apiTokens.tokenHash, tokenHash));
+  tokenVerifyCache.delete(tokenHash);
 }

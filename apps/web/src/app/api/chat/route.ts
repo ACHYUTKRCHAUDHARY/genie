@@ -25,6 +25,24 @@ interface ChatSessionState {
 
 // Server-side per-user/per-chat state (never trust client-sent constraints or pending confirmations).
 const sessionStore = new Map<string, ChatSessionState>();
+// Reuse short-lived internal MCP token per user for 5 min to avoid a DB INSERT per chat turn.
+const internalTokenCache = new Map<string, { token: string; expiresAtMs: number }>();
+
+async function getInternalMcpToken(uid: string): Promise<string> {
+  const cached = internalTokenCache.get(uid);
+  if (cached && Date.now() < cached.expiresAtMs) {
+    return cached.token;
+  }
+  const { token } = await createApiToken(uid, {
+    ttlMs: GENIE_SHORT_TOKEN_TTL_MS,
+    label: 'genie-internal',
+  });
+  internalTokenCache.set(uid, {
+    token,
+    expiresAtMs: Date.now() + 5 * 60_000,
+  });
+  return token;
+}
 
 function sessionKey(uid: string, chatId: string): string {
   return `${uid}::${chatId}`;
@@ -49,14 +67,9 @@ export async function POST(req: NextRequest) {
       pending: null,
     };
 
-    // Short-lived server-only token so Genie calls /mcp like any other client.
-    const { token } = await createApiToken(uid, {
-      ttlMs: GENIE_SHORT_TOKEN_TTL_MS,
-      label: 'genie-internal',
-    });
     const mcpUrl = `${req.nextUrl.origin}/mcp`;
 
-    // 1. Check code-only confirmation gate BEFORE calling any model.
+    // 1. Check code-only confirmation gate BEFORE calling any model or creating tokens.
     const decision = evaluateConfirmationGate(state.pending, message);
 
     if (decision.action === 'ask_high_value_second_confirm' && state.pending) {
@@ -75,6 +88,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (decision.action === 'place') {
+      const token = await getInternalMcpToken(uid);
       const placed = await callMcpTool(mcpUrl, token, 'place_order', {
         confirmation_id: decision.confirmationId,
         acknowledge_high_value: decision.acknowledgeHighValue,
@@ -139,6 +153,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (intent.kind === 'set_quantity' || intent.kind === 'remove_item') {
+      const token = await getInternalMcpToken(uid);
       const cartRes = await callMcpTool(mcpUrl, token, 'view_cart', {});
       const cartData = (cartRes.structuredContent ?? {}) as {
         items?: Array<{ dish_id: string; name: string; quantity: number }>;
@@ -240,6 +255,7 @@ export async function POST(req: NextRequest) {
       searchArgs.exclude_allergens = state.constraints.excludeAllergens;
     }
 
+    const token = await getInternalMcpToken(uid);
     const searchResult = await callMcpTool(mcpUrl, token, 'search_restaurants', searchArgs);
     const sc = (searchResult.structuredContent ?? {}) as {
       restaurants?: Array<{

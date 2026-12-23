@@ -148,15 +148,30 @@ export async function revokeSessionCookie(rawSession: string | undefined): Promi
   await getDb().delete(sessions).where(eq(sessions.tokenHash, tokenHash));
 }
 
+const PROFILE_CACHE_TTL_MS = 30_000;
+const profileCache = new Map<string, { profile: ProfileDoc | null; expiresAtMs: number }>();
+
+export function invalidateProfileCache(uid: string): void {
+  profileCache.delete(uid);
+}
+
 export async function getProfile(uid: string): Promise<ProfileDoc | null> {
+  const cached = profileCache.get(uid);
+  if (cached && Date.now() < cached.expiresAtMs) {
+    return cached.profile;
+  }
+
   const [row] = await getDb()
     .select()
     .from(profiles)
     .where(eq(profiles.userId, uid))
     .limit(1);
-  if (!row) return null;
+  if (!row) {
+    profileCache.set(uid, { profile: null, expiresAtMs: Date.now() + PROFILE_CACHE_TTL_MS });
+    return null;
+  }
 
-  return {
+  const doc: ProfileDoc = {
     uid: row.userId,
     diet: row.diet as Diet,
     allergens: row.allergens as CanonicalAllergen[],
@@ -168,6 +183,8 @@ export async function getProfile(uid: string): Promise<ProfileDoc | null> {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+  profileCache.set(uid, { profile: doc, expiresAtMs: Date.now() + PROFILE_CACHE_TTL_MS });
+  return doc;
 }
 
 export async function saveProfile(
@@ -272,7 +289,7 @@ export async function saveProfile(
     }
   });
 
-  return {
+  const saved: ProfileDoc = {
     uid,
     diet: parsed.data.diet,
     allergens: canonical,
@@ -284,6 +301,9 @@ export async function saveProfile(
     createdAt,
     updatedAt: now,
   };
+  // Immediately update cache so stricter diet/allergens apply on the very next call.
+  profileCache.set(uid, { profile: saved, expiresAtMs: Date.now() + PROFILE_CACHE_TTL_MS });
+  return saved;
 }
 
 export async function createEvalUserAndToken(
