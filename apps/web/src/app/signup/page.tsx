@@ -3,9 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { createUserWithEmailAndPassword } from 'firebase/auth';
 import { TopNav } from '@/components/TopNav';
-import { getFirebaseClientAuth } from '@/lib/firebase-client';
 
 export default function SignupPage() {
   const router = useRouter();
@@ -23,19 +21,19 @@ export default function SignupPage() {
     }
     setLoading(true);
     try {
-      const cred = await createUserWithEmailAndPassword(
-        getFirebaseClientAuth(),
-        email.trim().toLowerCase(),
-        password,
-      );
-      const idToken = await cred.user.getIdToken();
-      const res = await fetch('/api/auth/session', {
+      const res = await fetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          password,
+        }),
       });
       if (!res.ok) {
-        setError('Could not create session. Please try again.');
+        const data = (await res.json().catch(() => null)) as {
+          error?: { message?: string };
+        } | null;
+        setError(data?.error?.message ?? 'Could not create account. Check your email or try logging in.');
         return;
       }
       router.push('/profile');

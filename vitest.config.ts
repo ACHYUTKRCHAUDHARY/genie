@@ -10,6 +10,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     fileParallelism: false,
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     include: ['packages/**/*.test.ts', 'apps/**/*.test.ts', 'evals/**/*.test.ts'],
     exclude: ['**/node_modules/**', '**/.next/**', '**/dist/**'],
   },

@@ -1,81 +1,172 @@
-import { randomUUID } from 'node:crypto';
-import { Timestamp } from 'firebase-admin/firestore';
+import { randomBytes, randomUUID } from 'node:crypto';
+import argon2 from 'argon2';
+import { eq } from 'drizzle-orm';
 import { normalizeAllergens } from '../allergens';
+import { carts, getDb, profiles, sessions, users } from '../db';
 import { AppError } from '../errors';
-import { COLLECTIONS, getAdminAuth, getDb } from '../firebase';
 import {
   CITY_CENTRES,
   EvalTokenInputSchema,
   ProfileInputSchema,
   resolveCity,
+  type CanonicalAllergen,
+  type Diet,
   type ProfileDoc,
   type ProfileInput,
+  type SeededCity,
 } from '../types';
-import { createApiToken, EVAL_TOKEN_TTL_MS } from './tokens';
+import { createApiToken, EVAL_TOKEN_TTL_MS, hashToken } from './tokens';
 
 export const SESSION_COOKIE_NAME = '__session';
 export const SESSION_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-function toDate(value: unknown): Date {
-  if (value instanceof Timestamp) return value.toDate();
-  if (value instanceof Date) return value;
-  return new Date(0);
+export async function signUpWithPassword(
+  rawEmail: string,
+  password: string,
+  now: Date = new Date(),
+): Promise<{ uid: string; email: string; sessionToken: string }> {
+  const email = rawEmail.trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    throw new AppError('INVALID_INPUT', 'A valid email is required.', 'Check your email address.', 400);
+  }
+  if (password.length < 8 || password.length > 128) {
+    throw new AppError(
+      'INVALID_INPUT',
+      'Password must be between 8 and 128 characters.',
+      'Choose a stronger password.',
+      400,
+    );
+  }
+
+  const db = getDb();
+  const [existing] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
+
+  if (existing) {
+    throw new AppError(
+      'INVALID_INPUT',
+      'Unable to create account with this email.',
+      'Try logging in instead.',
+      409,
+    );
+  }
+
+  const uid = `usr_${randomUUID()}`;
+  const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
+  const rawSession = `ses_${randomBytes(32).toString('base64url')}`;
+  const sessionHash = hashToken(rawSession);
+
+  await db.transaction(async (tx) => {
+    await tx.insert(users).values({
+      id: uid,
+      email,
+      passwordHash,
+      isEval: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await tx.insert(carts).values({
+      id: uid,
+      userId: uid,
+      restaurantId: null,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await tx.insert(sessions).values({
+      tokenHash: sessionHash,
+      userId: uid,
+      expiresAt: new Date(now.getTime() + SESSION_COOKIE_MAX_AGE_MS),
+      createdAt: now,
+    });
+  });
+
+  return { uid, email, sessionToken: rawSession };
 }
 
-export async function ensureUserAndCart(
-  uid: string,
-  email: string | null,
-  isEval: boolean,
+export async function loginWithPassword(
+  rawEmail: string,
+  password: string,
   now: Date = new Date(),
-): Promise<void> {
+): Promise<{ uid: string; email: string; sessionToken: string }> {
+  const email = rawEmail.trim().toLowerCase();
   const db = getDb();
-  const userRef = db.collection(COLLECTIONS.users).doc(uid);
-  const cartRef = db.collection(COLLECTIONS.carts).doc(uid);
+  const [user] = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
 
-  await db.runTransaction(async (tx) => {
-    const [userSnap, cartSnap] = await Promise.all([tx.get(userRef), tx.get(cartRef)]);
-    const ts = Timestamp.fromDate(now);
+  if (!user || !user.passwordHash) {
+    throw new AppError('UNAUTHORIZED', 'Invalid email or password.', 'Check your credentials and try again.', 401);
+  }
 
-    if (!userSnap.exists) {
-      tx.set(userRef, {
-        uid,
-        email: email ? email.trim().toLowerCase() : null,
-        isEval,
-        createdAt: ts,
-        updatedAt: ts,
-      });
-    }
+  const ok = await argon2.verify(user.passwordHash, password);
+  if (!ok) {
+    throw new AppError('UNAUTHORIZED', 'Invalid email or password.', 'Check your credentials and try again.', 401);
+  }
 
-    if (!cartSnap.exists) {
-      tx.set(cartRef, {
-        uid,
-        restaurantId: null,
-        items: {},
-        version: 1,
-        createdAt: ts,
-        updatedAt: ts,
-      });
-    }
+  const rawSession = `ses_${randomBytes(32).toString('base64url')}`;
+  const sessionHash = hashToken(rawSession);
+
+  await db.insert(sessions).values({
+    tokenHash: sessionHash,
+    userId: user.id,
+    expiresAt: new Date(now.getTime() + SESSION_COOKIE_MAX_AGE_MS),
+    createdAt: now,
   });
+
+  return { uid: user.id, email: user.email ?? email, sessionToken: rawSession };
+}
+
+export async function verifySessionCookie(
+  rawSession: string | undefined,
+  now: Date = new Date(),
+): Promise<{ uid: string }> {
+  if (!rawSession) {
+    throw new AppError('UNAUTHORIZED', 'Not signed in.', 'Sign in to continue.', 401);
+  }
+  const tokenHash = hashToken(rawSession);
+  const [row] = await getDb()
+    .select()
+    .from(sessions)
+    .where(eq(sessions.tokenHash, tokenHash))
+    .limit(1);
+
+  if (!row || row.expiresAt.getTime() <= now.getTime()) {
+    throw new AppError('UNAUTHORIZED', 'Session is invalid or expired.', 'Sign in again to continue.', 401);
+  }
+  return { uid: row.userId };
+}
+
+export async function revokeSessionCookie(rawSession: string | undefined): Promise<void> {
+  if (!rawSession) return;
+  const tokenHash = hashToken(rawSession);
+  await getDb().delete(sessions).where(eq(sessions.tokenHash, tokenHash));
 }
 
 export async function getProfile(uid: string): Promise<ProfileDoc | null> {
-  const snap = await getDb().collection(COLLECTIONS.profiles).doc(uid).get();
-  if (!snap.exists) return null;
-  const d = snap.data();
-  if (!d) return null;
+  const [row] = await getDb()
+    .select()
+    .from(profiles)
+    .where(eq(profiles.userId, uid))
+    .limit(1);
+  if (!row) return null;
 
   return {
-    uid,
-    diet: d.diet,
-    allergens: Array.isArray(d.allergens) ? d.allergens : [],
-    defaultBudget: d.defaultBudget,
-    address: d.address,
-    city: d.city,
-    lat: d.lat,
-    lng: d.lng,
-    createdAt: toDate(d.createdAt),
-    updatedAt: toDate(d.updatedAt),
+    uid: row.userId,
+    diet: row.diet as Diet,
+    allergens: row.allergens as CanonicalAllergen[],
+    defaultBudget: row.defaultBudget,
+    address: row.address,
+    city: row.city as SeededCity,
+    lat: row.lat,
+    lng: row.lng,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 }
 
@@ -117,52 +208,66 @@ export async function saveProfile(
   const centre = CITY_CENTRES[city];
   const lat = parsed.data.lat ?? centre.lat;
   const lng = parsed.data.lng ?? centre.lng;
-
   const db = getDb();
-  const profileRef = db.collection(COLLECTIONS.profiles).doc(uid);
-  const cartRef = db.collection(COLLECTIONS.carts).doc(uid);
-  const ts = Timestamp.fromDate(now);
 
   let createdAt = now;
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(profiles)
+      .where(eq(profiles.userId, uid))
+      .limit(1);
 
-  await db.runTransaction(async (tx) => {
-    const [profileSnap, cartSnap] = await Promise.all([
-      tx.get(profileRef),
-      tx.get(cartRef),
-    ]);
+    if (existing) createdAt = existing.createdAt;
 
-    if (profileSnap.exists) {
-      createdAt = toDate(profileSnap.data()?.createdAt);
-    }
-
-    tx.set(profileRef, {
-      uid,
-      diet: parsed.data.diet,
-      allergens: canonical,
-      defaultBudget: parsed.data.defaultBudget,
-      address: parsed.data.address,
-      city,
-      lat,
-      lng,
-      createdAt: Timestamp.fromDate(createdAt),
-      updatedAt: ts,
-    });
-
-    // Saving the profile always bumps cart version so older confirmations are invalidated.
-    if (cartSnap.exists) {
-      const currentVersion = Number(cartSnap.data()?.version ?? 1);
-      tx.update(cartRef, {
-        version: currentVersion + 1,
-        updatedAt: ts,
+    await tx
+      .insert(profiles)
+      .values({
+        userId: uid,
+        diet: parsed.data.diet,
+        allergens: canonical,
+        defaultBudget: parsed.data.defaultBudget,
+        address: parsed.data.address,
+        city,
+        lat,
+        lng,
+        createdAt,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: profiles.userId,
+        set: {
+          diet: parsed.data.diet,
+          allergens: canonical,
+          defaultBudget: parsed.data.defaultBudget,
+          address: parsed.data.address,
+          city,
+          lat,
+          lng,
+          updatedAt: now,
+        },
       });
+
+    // Bump cart version so older confirmation ids become invalid immediately.
+    const [cart] = await tx
+      .select()
+      .from(carts)
+      .where(eq(carts.userId, uid))
+      .limit(1);
+
+    if (cart) {
+      await tx
+        .update(carts)
+        .set({ version: cart.version + 1, updatedAt: now })
+        .where(eq(carts.id, cart.id));
     } else {
-      tx.set(cartRef, {
-        uid,
+      await tx.insert(carts).values({
+        id: uid,
+        userId: uid,
         restaurantId: null,
-        items: {},
         version: 2,
-        createdAt: ts,
-        updatedAt: ts,
+        createdAt: now,
+        updatedAt: now,
       });
     }
   });
@@ -218,19 +323,18 @@ export async function createEvalUserAndToken(
   const uid = `eval_${randomUUID()}`;
   const centre = CITY_CENTRES[city];
   const db = getDb();
-  const ts = Timestamp.fromDate(now);
 
-  // Eval users have no Firebase Auth account.
-  await db.runTransaction(async (tx) => {
-    tx.set(db.collection(COLLECTIONS.users).doc(uid), {
-      uid,
+  await db.transaction(async (tx) => {
+    await tx.insert(users).values({
+      id: uid,
       email: null,
+      passwordHash: null,
       isEval: true,
-      createdAt: ts,
-      updatedAt: ts,
+      createdAt: now,
+      updatedAt: now,
     });
-    tx.set(db.collection(COLLECTIONS.profiles).doc(uid), {
-      uid,
+    await tx.insert(profiles).values({
+      userId: uid,
       diet: parsed.data.diet,
       allergens: canonical,
       defaultBudget: parsed.data.budget,
@@ -238,16 +342,16 @@ export async function createEvalUserAndToken(
       city,
       lat: centre.lat,
       lng: centre.lng,
-      createdAt: ts,
-      updatedAt: ts,
+      createdAt: now,
+      updatedAt: now,
     });
-    tx.set(db.collection(COLLECTIONS.carts).doc(uid), {
-      uid,
+    await tx.insert(carts).values({
+      id: uid,
+      userId: uid,
       restaurantId: null,
-      items: {},
       version: 1,
-      createdAt: ts,
-      updatedAt: ts,
+      createdAt: now,
+      updatedAt: now,
     });
   });
 
@@ -258,40 +362,4 @@ export async function createEvalUserAndToken(
   });
 
   return { uid, token: created.token, expiresAt: created.expiresAt };
-}
-
-export async function createSessionCookieFromIdToken(
-  idToken: string,
-  now: Date = new Date(),
-): Promise<{ uid: string; email: string | null; cookie: string }> {
-  const auth = getAdminAuth();
-  const decoded = await auth.verifyIdToken(idToken);
-  const email = decoded.email ?? null;
-  await ensureUserAndCart(decoded.uid, email, false, now);
-  const cookie = await auth.createSessionCookie(idToken, {
-    expiresIn: SESSION_COOKIE_MAX_AGE_MS,
-  });
-  return { uid: decoded.uid, email, cookie };
-}
-
-export async function verifySessionCookie(cookie: string | undefined): Promise<{ uid: string }> {
-  if (!cookie) {
-    throw new AppError(
-      'UNAUTHORIZED',
-      'Not signed in.',
-      'Sign in to continue.',
-      401,
-    );
-  }
-  try {
-    const decoded = await getAdminAuth().verifySessionCookie(cookie, true);
-    return { uid: decoded.uid };
-  } catch {
-    throw new AppError(
-      'UNAUTHORIZED',
-      'Session is invalid or expired.',
-      'Sign in again to continue.',
-      401,
-    );
-  }
 }

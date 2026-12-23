@@ -1,6 +1,5 @@
-import { Timestamp } from 'firebase-admin/firestore';
-import { COLLECTIONS, getDb } from './firebase';
-import type { DishDoc, RestaurantDoc } from './types';
+import { dishes, getDb, restaurants } from './db';
+import type { DishDoc, RestaurantDoc, SeededCity } from './types';
 
 export interface CatalogueSnapshot {
   restaurants: RestaurantDoc[];
@@ -14,15 +13,9 @@ export interface CatalogueSnapshot {
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 let cached: CatalogueSnapshot | null = null;
 
-function toDate(value: unknown): Date {
-  if (value instanceof Timestamp) return value.toDate();
-  if (value instanceof Date) return value;
-  return new Date(0);
-}
-
 /**
  * Loads the catalogue (restaurants and dishes only — never user data) into
- * server memory so searches avoid repeated Firestore scans and composite indexes.
+ * server memory so searches are fast and avoid repeated full-table scans.
  */
 export async function loadCatalogue(
   options: { force?: boolean; ttlMs?: number; nowMs?: number } = {},
@@ -35,56 +28,49 @@ export async function loadCatalogue(
   }
 
   const db = getDb();
-  const [restSnap, dishSnap] = await Promise.all([
-    db.collection(COLLECTIONS.restaurants).get(),
-    db.collection(COLLECTIONS.dishes).get(),
+  const [restRows, dishRows] = await Promise.all([
+    db.select().from(restaurants),
+    db.select().from(dishes),
   ]);
 
-  const restaurants: RestaurantDoc[] = restSnap.docs.map((doc) => {
-    const d = doc.data();
-    return {
-      id: doc.id,
-      name: String(d.name ?? ''),
-      city: d.city,
-      cuisines: Array.isArray(d.cuisines) ? d.cuisines : [],
-      description: String(d.description ?? ''),
-      lat: Number(d.lat),
-      lng: Number(d.lng),
-      rating: Number(d.rating),
-      opensAt: typeof d.opensAt === 'string' ? d.opensAt : null,
-      closesAt: typeof d.closesAt === 'string' ? d.closesAt : null,
-      isOpenOverride:
-        typeof d.isOpenOverride === 'boolean' ? d.isOpenOverride : null,
-      ...(typeof d.priceBand === 'number' ? { priceBand: d.priceBand } : {}),
-      createdAt: toDate(d.createdAt),
-      updatedAt: toDate(d.updatedAt),
-    };
-  });
+  const restaurantDocs: RestaurantDoc[] = restRows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    city: r.city as SeededCity,
+    cuisines: r.cuisines,
+    description: r.description,
+    lat: r.lat,
+    lng: r.lng,
+    rating: r.rating,
+    opensAt: r.opensAt,
+    closesAt: r.closesAt,
+    isOpenOverride: r.isOpenOverride,
+    ...(r.priceBand !== null ? { priceBand: r.priceBand } : {}),
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  }));
 
-  const dishes: DishDoc[] = dishSnap.docs.map((doc) => {
-    const d = doc.data();
-    return {
-      id: doc.id,
-      restaurantId: String(d.restaurantId ?? ''),
-      name: String(d.name ?? ''),
-      price: Number(d.price),
-      dietClass: d.dietClass,
-      jainFriendly: Boolean(d.jainFriendly),
-      spiceLevel: Number(d.spiceLevel ?? 0),
-      allergens: Array.isArray(d.allergens) ? d.allergens : null,
-      prepTimeMin: Number(d.prepTimeMin),
-      rating: typeof d.rating === 'number' ? d.rating : null,
-      createdAt: toDate(d.createdAt),
-      updatedAt: toDate(d.updatedAt),
-    };
-  });
+  const dishDocs: DishDoc[] = dishRows.map((d) => ({
+    id: d.id,
+    restaurantId: d.restaurantId,
+    name: d.name,
+    price: d.price,
+    dietClass: d.dietClass as DishDoc['dietClass'],
+    jainFriendly: d.jainFriendly,
+    spiceLevel: d.spiceLevel,
+    allergens: d.allergens,
+    prepTimeMin: d.prepTimeMin,
+    rating: d.rating,
+    createdAt: d.createdAt,
+    updatedAt: d.updatedAt,
+  }));
 
   const restaurantsById = new Map<string, RestaurantDoc>();
-  for (const r of restaurants) restaurantsById.set(r.id, r);
+  for (const r of restaurantDocs) restaurantsById.set(r.id, r);
 
   const dishesById = new Map<string, DishDoc>();
   const dishesByRestaurantId = new Map<string, DishDoc[]>();
-  for (const d of dishes) {
+  for (const d of dishDocs) {
     dishesById.set(d.id, d);
     const list = dishesByRestaurantId.get(d.restaurantId) ?? [];
     list.push(d);
@@ -92,8 +78,8 @@ export async function loadCatalogue(
   }
 
   cached = {
-    restaurants,
-    dishes,
+    restaurants: restaurantDocs,
+    dishes: dishDocs,
     restaurantsById,
     dishesById,
     dishesByRestaurantId,

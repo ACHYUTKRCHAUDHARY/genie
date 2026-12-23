@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import {
-  COLLECTIONS,
   createApiToken,
   createEvalUserAndToken,
   getDb,
@@ -8,6 +9,7 @@ import {
   getUserCart,
   getUserOrder,
   loadCatalogue,
+  orders,
   resetCatalogueCache,
   revokeApiToken,
   saveProfile,
@@ -15,9 +17,9 @@ import {
   verifyBearerToken,
 } from './index';
 
-describe('Phase 1 Firestore emulator integration', () => {
-  it('requires FIRESTORE_EMULATOR_HOST to run safely against emulator', () => {
-    expect(process.env.FIRESTORE_EMULATOR_HOST).toBeTruthy();
+describe('Phase 1 PostgreSQL integration', () => {
+  it('requires DATABASE_URL to run against PostgreSQL', () => {
+    expect(process.env.DATABASE_URL).toBeTruthy();
   });
 
   it('seeds 120 restaurants and 3,000 dishes idempotently', async () => {
@@ -146,25 +148,32 @@ describe('Phase 1 Firestore emulator integration', () => {
     expect(updatedProfile?.allergens).toEqual(['dairy']);
 
     // Cross-user order isolation: returns NOT_FOUND, same as missing order.
-    const orderId = 'order_test_isolation_b';
-    await getDb().collection(COLLECTIONS.orders).doc(orderId).set({
-      uid: userB.uid,
-      restaurantId: 'R001',
-      items: [],
-      total: 100,
-      address: 'Chennai City Centre',
-      status: 'PLACED',
-      placedAt: new Date(),
-      etaMin: 25,
-      cancelledAt: null,
-      previewIdHash: 'hash_b',
-    });
+    const orderId = `order_test_isolation_${randomUUID()}`;
+    await getDb()
+      .insert(orders)
+      .values({
+        id: orderId,
+        userId: userB.uid,
+        restaurantId: 'R001',
+        total: 100,
+        address: 'Chennai City Centre',
+        status: 'PLACED',
+        placedAt: new Date(),
+        etaMin: 25,
+        prepTimeMin: 15,
+        cancelledAt: null,
+        previewIdHash: `hash_b_${randomUUID()}`,
+      });
 
-    await expect(getUserOrder(userA.uid, orderId)).rejects.toMatchObject({
-      code: 'NOT_FOUND',
-      statusCode: 404,
-    });
-    const ownOrder = await getUserOrder(userB.uid, orderId);
-    expect(ownOrder.id).toBe(orderId);
+    try {
+      await expect(getUserOrder(userA.uid, orderId)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        statusCode: 404,
+      });
+      const ownOrder = await getUserOrder(userB.uid, orderId);
+      expect(ownOrder.id).toBe(orderId);
+    } finally {
+      await getDb().delete(orders).where(eq(orders.id, orderId));
+    }
   });
 });

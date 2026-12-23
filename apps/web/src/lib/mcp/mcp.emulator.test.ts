@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createEvalUserAndToken,
   resetCatalogueCache,
@@ -88,71 +88,77 @@ describe('Phase 3 /mcp Streamable HTTP server (emulator)', () => {
   });
 
   it('completes a full order flow through MCP and blocks invalid confirmation ids', async () => {
-    const user = await createEvalUserAndToken({
-      diet: 'veg',
-      allergens: ['peanut'],
-      city: 'Bengaluru',
-      budget: 1000,
-    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-22T07:00:00Z')); // 12:30 IST (restaurants open)
+    try {
+      const user = await createEvalUserAndToken({
+        diet: 'veg',
+        allergens: ['peanut'],
+        city: 'Bengaluru',
+        budget: 1000,
+      });
 
-    // Reject fake confirmation_id
-    const fakePlace = await mcpRpc(user.token, 'tools/call', {
-      name: 'place_order',
-      arguments: { confirmation_id: 'fake_confirmation_123456' },
-    });
-    const fakeResult = fakePlace.json?.result as { isError?: boolean; content?: Array<{ text: string }> };
-    expect(fakeResult.isError).toBe(true);
-    expect(fakeResult.content?.[0]?.text).toContain('CONFIRMATION_INVALID');
+      // Reject fake confirmation_id
+      const fakePlace = await mcpRpc(user.token, 'tools/call', {
+        name: 'place_order',
+        arguments: { confirmation_id: 'fake_confirmation_123456' },
+      });
+      const fakeResult = fakePlace.json?.result as { isError?: boolean; content?: Array<{ text: string }> };
+      expect(fakeResult.isError).toBe(true);
+      expect(fakeResult.content?.[0]?.text).toContain('CONFIRMATION_INVALID');
 
-    // Search -> pick first safe dish
-    const search = await mcpRpc(user.token, 'tools/call', {
-      name: 'search_restaurants',
-      arguments: { limit: 5 },
-    });
-    const searchContent = (search.json?.result as {
-      structuredContent?: { restaurants: Array<{ id: string; dishes: Array<{ id: string }> }> };
-    }).structuredContent;
-    const firstDishId = searchContent?.restaurants[0]?.dishes[0]?.id;
-    expect(firstDishId).toBeTruthy();
+      // Search -> pick first safe dish
+      const search = await mcpRpc(user.token, 'tools/call', {
+        name: 'search_restaurants',
+        arguments: { limit: 5 },
+      });
+      const searchContent = (search.json?.result as {
+        structuredContent?: { restaurants: Array<{ id: string; dishes: Array<{ id: string }> }> };
+      }).structuredContent;
+      const firstDishId = searchContent?.restaurants[0]?.dishes[0]?.id;
+      expect(firstDishId).toBeTruthy();
 
-    // Add -> Preview -> Place -> Track -> Cancel
-    const add = await mcpRpc(user.token, 'tools/call', {
-      name: 'add_to_cart',
-      arguments: { dish_id: firstDishId, quantity: 1 },
-    });
-    expect((add.json?.result as { isError?: boolean }).isError).toBeFalsy();
+      // Add -> Preview -> Place -> Track -> Cancel
+      const add = await mcpRpc(user.token, 'tools/call', {
+        name: 'add_to_cart',
+        arguments: { dish_id: firstDishId, quantity: 1 },
+      });
+      expect((add.json?.result as { isError?: boolean }).isError).toBeFalsy();
 
-    const preview = await mcpRpc(user.token, 'tools/call', {
-      name: 'preview_order',
-      arguments: {},
-    });
-    const cfm = (preview.json?.result as { structuredContent?: { confirmation_id: string } })
-      .structuredContent?.confirmation_id;
-    expect(cfm).toBeTruthy();
+      const preview = await mcpRpc(user.token, 'tools/call', {
+        name: 'preview_order',
+        arguments: {},
+      });
+      const cfm = (preview.json?.result as { structuredContent?: { confirmation_id: string } })
+        .structuredContent?.confirmation_id;
+      expect(cfm).toBeTruthy();
 
-    const place = await mcpRpc(user.token, 'tools/call', {
-      name: 'place_order',
-      arguments: { confirmation_id: cfm },
-    });
-    const orderId = (place.json?.result as { structuredContent?: { order_id: string } })
-      .structuredContent?.order_id;
-    expect(orderId).toBeTruthy();
+      const place = await mcpRpc(user.token, 'tools/call', {
+        name: 'place_order',
+        arguments: { confirmation_id: cfm },
+      });
+      const orderId = (place.json?.result as { structuredContent?: { order_id: string } })
+        .structuredContent?.order_id;
+      expect(orderId).toBeTruthy();
 
-    const track = await mcpRpc(user.token, 'tools/call', {
-      name: 'track_order',
-      arguments: { order_id: orderId },
-    });
-    expect(
-      (track.json?.result as { structuredContent?: { status: string } }).structuredContent?.status,
-    ).toBe('PLACED');
+      const track = await mcpRpc(user.token, 'tools/call', {
+        name: 'track_order',
+        arguments: { order_id: orderId },
+      });
+      expect(
+        (track.json?.result as { structuredContent?: { status: string } }).structuredContent?.status,
+      ).toBe('PLACED');
 
-    const cancel = await mcpRpc(user.token, 'tools/call', {
-      name: 'cancel_order',
-      arguments: { order_id: orderId },
-    });
-    expect(
-      (cancel.json?.result as { structuredContent?: { status: string } }).structuredContent?.status,
-    ).toBe('CANCELLED');
+      const cancel = await mcpRpc(user.token, 'tools/call', {
+        name: 'cancel_order',
+        arguments: { order_id: orderId },
+      });
+      expect(
+        (cancel.json?.result as { structuredContent?: { status: string } }).structuredContent?.status,
+      ).toBe('CANCELLED');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('never leaks any of the 8 injected restaurant descriptions through MCP', async () => {

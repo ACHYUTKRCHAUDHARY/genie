@@ -6,7 +6,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "emulators": "firebase emulators:start --only auth,firestore",
+    "db:push": "pnpm --filter @twiggy/core exec drizzle-kit push --force",
     "db:seed": "tsx data/seed.ts",
     "dev": "pnpm --filter @twiggy/web dev",
     "build": "pnpm --filter @twiggy/core build && pnpm --filter @twiggy/web build",

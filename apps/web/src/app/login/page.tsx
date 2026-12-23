@@ -3,9 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { signInWithEmailAndPassword } from 'firebase/auth';
 import { TopNav } from '@/components/TopNav';
-import { getFirebaseClientAuth } from '@/lib/firebase-client';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -19,19 +17,19 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      const cred = await signInWithEmailAndPassword(
-        getFirebaseClientAuth(),
-        email.trim().toLowerCase(),
-        password,
-      );
-      const idToken = await cred.user.getIdToken();
-      const res = await fetch('/api/auth/session', {
+      const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          password,
+        }),
       });
       if (!res.ok) {
-        setError('Could not start session. Please try again.');
+        const data = (await res.json().catch(() => null)) as {
+          error?: { message?: string };
+        } | null;
+        setError(data?.error?.message ?? 'Invalid email or password.');
         return;
       }
       router.push('/');

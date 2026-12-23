@@ -7,6 +7,23 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: twiggy_genie
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgrespassword@localhost:5432/twiggy_genie
+      SESSION_SECRET: ci-test-secret-not-for-production
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,17 +48,11 @@ jobs:
       - name: Type check
         run: pnpm typecheck
 
-      - name: Setup Java (for Firebase emulators)
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
+      - name: Push database schema
+        run: pnpm db:push
 
-      - name: Install Firebase CLI
-        run: npm install -g firebase-tools@14
-
-      - name: Test (against Firebase emulators)
-        run: firebase emulators:exec --only auth,firestore --project twiggy-genie-local "pnpm test"
+      - name: Test
+        run: pnpm test
 
       - name: Build
         run: pnpm build

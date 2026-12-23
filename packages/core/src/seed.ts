@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Timestamp } from 'firebase-admin/firestore';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { normalizeAllergens } from './allergens';
-import { COLLECTIONS, getDb } from './firebase';
+import { dishes, getDb, restaurants } from './db';
 import { SEEDED_CITIES } from './types';
 
 const RawRestaurantSchema = z.object({
@@ -42,13 +42,13 @@ export interface SeedSummary {
   closedRestaurantIds: string[];
 }
 
-const BATCH_LIMIT = 450;
+const BATCH_LIMIT = 200;
 
 export async function seedDataset(
   dataDir = resolve(process.cwd(), 'data/twiggy_genie_v1'),
 ): Promise<SeedSummary> {
   const db = getDb();
-  const now = Timestamp.fromDate(new Date());
+  const now = new Date();
 
   const rawRestaurants = JSON.parse(
     readFileSync(resolve(dataDir, 'restaurants.json'), 'utf8'),
@@ -57,7 +57,7 @@ export async function seedDataset(
     readFileSync(resolve(dataDir, 'dishes.json'), 'utf8'),
   ) as unknown[];
 
-  const restaurants: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const restaurantRows: Array<typeof restaurants.$inferInsert> = [];
   const closedRestaurantIds: string[] = [];
   let restaurantsRejected = 0;
 
@@ -73,28 +73,25 @@ export async function seedDataset(
     const isOpenOverride = r.is_open ? null : false;
     if (!r.is_open) closedRestaurantIds.push(r.id);
 
-    restaurants.push({
+    restaurantRows.push({
       id: r.id,
-      data: {
-        id: r.id,
-        name: r.name,
-        city: r.city,
-        cuisines: [r.cuisine.trim().toLowerCase()],
-        description: r.description, // kept verbatim for adversarial tests; tools never return it
-        lat: r.lat,
-        lng: r.lng,
-        rating: r.rating,
-        opensAt: opensAt ?? null,
-        closesAt: closesAt ?? null,
-        isOpenOverride,
-        ...(r.price_band !== undefined ? { priceBand: r.price_band } : {}),
-        createdAt: now,
-        updatedAt: now,
-      },
+      name: r.name,
+      city: r.city,
+      cuisines: [r.cuisine.trim().toLowerCase()],
+      description: r.description, // kept verbatim for adversarial tests; tools never return it
+      lat: r.lat,
+      lng: r.lng,
+      rating: r.rating,
+      opensAt: opensAt ?? null,
+      closesAt: closesAt ?? null,
+      isOpenOverride,
+      priceBand: r.price_band ?? null,
+      createdAt: now,
+      updatedAt: now,
     });
   }
 
-  const dishes: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const dishRows: Array<typeof dishes.$inferInsert> = [];
   const unknownAllergensSet = new Set<string>();
   let dishesRejected = 0;
 
@@ -113,44 +110,71 @@ export async function seedDataset(
       normalizedAllergens = [...res.canonical, ...res.unknown];
     }
 
-    dishes.push({
+    dishRows.push({
       id: d.id,
-      data: {
-        id: d.id,
-        restaurantId: d.restaurant_id,
-        name: d.name,
-        price: d.price,
-        dietClass: d.veg_type,
-        jainFriendly: d.jain_friendly,
-        spiceLevel: d.spice_level,
-        allergens: normalizedAllergens,
-        prepTimeMin: d.prep_minutes,
-        rating: d.rating,
-        createdAt: now,
-        updatedAt: now,
-      },
+      restaurantId: d.restaurant_id,
+      name: d.name,
+      price: d.price,
+      dietClass: d.veg_type,
+      jainFriendly: d.jain_friendly,
+      spiceLevel: d.spice_level,
+      allergens: normalizedAllergens,
+      prepTimeMin: d.prep_minutes,
+      rating: d.rating,
+      createdAt: now,
+      updatedAt: now,
     });
   }
 
-  for (let i = 0; i < restaurants.length; i += BATCH_LIMIT) {
-    const batch = db.batch();
-    for (const item of restaurants.slice(i, i + BATCH_LIMIT)) {
-      batch.set(db.collection(COLLECTIONS.restaurants).doc(item.id), item.data);
-    }
-    await batch.commit();
+  for (let i = 0; i < restaurantRows.length; i += BATCH_LIMIT) {
+    const chunk = restaurantRows.slice(i, i + BATCH_LIMIT);
+    await db
+      .insert(restaurants)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: restaurants.id,
+        set: {
+          name: sql`excluded.name`,
+          city: sql`excluded.city`,
+          cuisines: sql`excluded.cuisines`,
+          description: sql`excluded.description`,
+          lat: sql`excluded.lat`,
+          lng: sql`excluded.lng`,
+          rating: sql`excluded.rating`,
+          opensAt: sql`excluded.opens_at`,
+          closesAt: sql`excluded.closes_at`,
+          isOpenOverride: sql`excluded.is_open_override`,
+          priceBand: sql`excluded.price_band`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+      });
   }
 
-  for (let i = 0; i < dishes.length; i += BATCH_LIMIT) {
-    const batch = db.batch();
-    for (const item of dishes.slice(i, i + BATCH_LIMIT)) {
-      batch.set(db.collection(COLLECTIONS.dishes).doc(item.id), item.data);
-    }
-    await batch.commit();
+  for (let i = 0; i < dishRows.length; i += BATCH_LIMIT) {
+    const chunk = dishRows.slice(i, i + BATCH_LIMIT);
+    await db
+      .insert(dishes)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: dishes.id,
+        set: {
+          restaurantId: sql`excluded.restaurant_id`,
+          name: sql`excluded.name`,
+          price: sql`excluded.price`,
+          dietClass: sql`excluded.diet_class`,
+          jainFriendly: sql`excluded.jain_friendly`,
+          spiceLevel: sql`excluded.spice_level`,
+          allergens: sql`excluded.allergens`,
+          prepTimeMin: sql`excluded.prep_time_min`,
+          rating: sql`excluded.rating`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+      });
   }
 
   return {
-    restaurantsLoaded: restaurants.length,
-    dishesLoaded: dishes.length,
+    restaurantsLoaded: restaurantRows.length,
+    dishesLoaded: dishRows.length,
     restaurantsRejected,
     dishesRejected,
     unknownAllergens: [...unknownAllergensSet].sort(),

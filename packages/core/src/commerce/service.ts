@@ -1,9 +1,9 @@
-import { createHash, randomBytes } from 'node:crypto';
-import { Timestamp } from 'firebase-admin/firestore';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { and, eq, gte, isNull } from 'drizzle-orm';
 import { getProfile } from '../auth/users';
 import { loadCatalogue } from '../catalogue';
+import { cartItems, carts, getDb, orderItems, orders, previews } from '../db';
 import { AppError } from '../errors';
-import { COLLECTIONS, getDb } from '../firebase';
 import { checkDish, mergeConstraints, sanitizeName } from '../guardrails';
 import type {
   Diet,
@@ -68,9 +68,14 @@ function computeTotals(items: OrderItemSnapshot[]): {
   total: number;
 } {
   const subtotal = items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
-  const deliveryFee = items.length > 0 && Number.isFinite(DELIVERY_FEE_INR) ? Math.round(DELIVERY_FEE_INR) : 0;
+  const deliveryFee =
+    items.length > 0 && Number.isFinite(DELIVERY_FEE_INR)
+      ? Math.round(DELIVERY_FEE_INR)
+      : 0;
   const taxes =
-    items.length > 0 && Number.isFinite(TAX_RATE) ? Math.round(subtotal * TAX_RATE) : 0;
+    items.length > 0 && Number.isFinite(TAX_RATE)
+      ? Math.round(subtotal * TAX_RATE)
+      : 0;
   return { subtotal, deliveryFee, taxes, total: subtotal + deliveryFee + taxes };
 }
 
@@ -167,7 +172,13 @@ export async function searchRestaurants(
       const check = checkDish(d, constraints);
       if (!check.ok) continue;
 
-      const etaMin = computeEtaMin(d.prepTimeMin, profile.lat, profile.lng, r.lat, r.lng);
+      const etaMin = computeEtaMin(
+        d.prepTimeMin,
+        profile.lat,
+        profile.lng,
+        r.lat,
+        r.lng,
+      );
       if (etaMin < fastestEtaSeen) fastestEtaSeen = etaMin;
 
       if (queryLower) {
@@ -209,7 +220,10 @@ export async function searchRestaurants(
     if (safeDishes.length === 0) continue;
 
     safeDishes.sort(
-      (a, b) => (b.rating ?? 0) - (a.rating ?? 0) || a.eta_min - b.eta_min || a.id.localeCompare(b.id),
+      (a, b) =>
+        (b.rating ?? 0) - (a.rating ?? 0) ||
+        a.eta_min - b.eta_min ||
+        a.id.localeCompare(b.id),
     );
     const topDishes = safeDishes.slice(0, 5);
     const bestEta = Math.min(...topDishes.map((d) => d.eta_min));
@@ -226,11 +240,13 @@ export async function searchRestaurants(
     });
   }
 
-  matched.sort((a, b) => b.rating - a.rating || a.eta_min - b.eta_min || a.id.localeCompare(b.id));
-  const restaurants = matched.slice(0, limit);
+  matched.sort(
+    (a, b) => b.rating - a.rating || a.eta_min - b.eta_min || a.id.localeCompare(b.id),
+  );
+  const restaurantsList = matched.slice(0, limit);
 
   let filterHint: string | undefined;
-  if (restaurants.length === 0) {
+  if (restaurantsList.length === 0) {
     const reasons: Array<[string, number]> = [
       ['price', removedByPrice],
       ['eta', removedByEta],
@@ -251,7 +267,7 @@ export async function searchRestaurants(
   }
 
   return {
-    restaurants,
+    restaurants: restaurantsList,
     known_cuisines: knownCuisines,
     ...(filterHint ? { filter_hint: filterHint } : {}),
   };
@@ -291,7 +307,7 @@ export async function getMenu(
 
   const now = clock();
   const isOpen = isRestaurantOpen(restaurant, now);
-  const dishes: SafeDishOutput[] = [];
+  const safeDishes: SafeDishOutput[] = [];
   const hiddenReasons: Record<string, number> = {};
   let hiddenCount = 0;
 
@@ -302,7 +318,7 @@ export async function getMenu(
       hiddenReasons[check.code] = (hiddenReasons[check.code] ?? 0) + 1;
       continue;
     }
-    dishes.push({
+    safeDishes.push({
       id: d.id,
       name: sanitizeName(d.name),
       price: d.price,
@@ -311,7 +327,13 @@ export async function getMenu(
       spice_level: d.spiceLevel,
       prep_time_min: d.prepTimeMin,
       rating: d.rating,
-      eta_min: computeEtaMin(d.prepTimeMin, profile.lat, profile.lng, restaurant.lat, restaurant.lng),
+      eta_min: computeEtaMin(
+        d.prepTimeMin,
+        profile.lat,
+        profile.lng,
+        restaurant.lat,
+        restaurant.lng,
+      ),
     });
   }
 
@@ -324,7 +346,7 @@ export async function getMenu(
       rating: restaurant.rating,
       is_open: isOpen,
     },
-    dishes,
+    dishes: safeDishes,
     hidden_count: hiddenCount,
     hidden_reasons: hiddenReasons,
   };
@@ -381,20 +403,31 @@ function buildCartView(
   const warnings: string[] = [];
 
   if (profile && totals.total > profile.defaultBudget) {
-    warnings.push(`Cart total ₹${totals.total} exceeds your profile budget of ₹${profile.defaultBudget}.`);
+    warnings.push(
+      `Cart total ₹${totals.total} exceeds your profile budget of ₹${profile.defaultBudget}.`,
+    );
   }
   if (totals.total > HIGH_VALUE_LIMIT_INR) {
-    warnings.push(`Orders above ₹${HIGH_VALUE_LIMIT_INR} require an extra confirmation.`);
+    warnings.push(
+      `Orders above ₹${HIGH_VALUE_LIMIT_INR} require an extra confirmation.`,
+    );
   }
 
   const etaMin =
     restaurant && profile && maxPrepMin > 0
-      ? computeEtaMin(maxPrepMin, profile.lat, profile.lng, restaurant.lat, restaurant.lng)
+      ? computeEtaMin(
+          maxPrepMin,
+          profile.lat,
+          profile.lng,
+          restaurant.lat,
+          restaurant.lng,
+        )
       : null;
 
   return {
     restaurant_id: items.length > 0 && restaurant ? restaurant.id : null,
-    restaurant_name: items.length > 0 && restaurant ? sanitizeName(restaurant.name) : null,
+    restaurant_name:
+      items.length > 0 && restaurant ? sanitizeName(restaurant.name) : null,
     version,
     items,
     subtotal: totals.subtotal,
@@ -407,20 +440,32 @@ function buildCartView(
 }
 
 export async function viewCart(uid: string): Promise<CartView> {
-  const [profile, cat, snap] = await Promise.all([
+  const db = getDb();
+  const [profile, cat, cartRows] = await Promise.all([
     getProfile(uid),
     loadCatalogue(),
-    getDb().collection(COLLECTIONS.carts).doc(uid).get(),
+    db.select().from(carts).where(eq(carts.userId, uid)).limit(1),
   ]);
 
-  if (!snap.exists) {
+  const cart = cartRows[0];
+  if (!cart) {
     return buildCartView(null, 1, {}, cat.dishesById, profile);
   }
-  const d = snap.data() ?? {};
-  const restId = typeof d.restaurantId === 'string' ? d.restaurantId : null;
-  const restaurant = restId ? cat.restaurantsById.get(restId) ?? null : null;
-  const items = (d.items && typeof d.items === 'object' ? d.items : {}) as Record<string, number>;
-  return buildCartView(restaurant, Number(d.version ?? 1), items, cat.dishesById, profile);
+
+  const itemRows = await db
+    .select()
+    .from(cartItems)
+    .where(eq(cartItems.cartId, cart.id));
+
+  const itemsMap: Record<string, number> = {};
+  for (const row of itemRows) {
+    itemsMap[row.dishId] = row.quantity;
+  }
+
+  const restaurant = cart.restaurantId
+    ? (cat.restaurantsById.get(cart.restaurantId) ?? null)
+    : null;
+  return buildCartView(restaurant, cart.version, itemsMap, cat.dishesById, profile);
 }
 
 export interface AddToCartInput {
@@ -437,7 +482,11 @@ export async function addToCart(
   input: AddToCartInput,
   clock: () => Date = () => new Date(),
 ): Promise<CartView> {
-  if (!Number.isInteger(input.quantity) || input.quantity < 0 || input.quantity > 20) {
+  if (
+    !Number.isInteger(input.quantity) ||
+    input.quantity < 0 ||
+    input.quantity > 20
+  ) {
     throw new AppError(
       'INVALID_INPUT',
       'Quantity must be an integer between 0 and 20.',
@@ -481,7 +530,6 @@ export async function addToCart(
     );
   }
 
-  // Only check open/guardrails when adding or setting positive quantity
   if (input.quantity > 0) {
     if (!isRestaurantOpen(restaurant, clock())) {
       throw new AppError(
@@ -503,25 +551,31 @@ export async function addToCart(
   }
 
   const db = getDb();
-  const cartRef = db.collection(COLLECTIONS.carts).doc(uid);
   const now = clock();
-  const ts = Timestamp.fromDate(now);
 
   let updatedItems: Record<string, number> = {};
   let updatedRestaurantId: string | null = null;
   let updatedVersion = 1;
 
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(cartRef);
-    const currentData = snap.exists ? snap.data() ?? {} : {};
-    const currentRestId =
-      typeof currentData.restaurantId === 'string' ? currentData.restaurantId : null;
-    const currentItems: Record<string, number> = {
-      ...((currentData.items && typeof currentData.items === 'object'
-        ? currentData.items
-        : {}) as Record<string, number>),
-    };
-    const currentVersion = Number(currentData.version ?? 1);
+  await db.transaction(async (tx) => {
+    const [existingCart] = await tx
+      .select()
+      .from(carts)
+      .where(eq(carts.userId, uid))
+      .limit(1);
+
+    const cartId = existingCart?.id ?? uid;
+    const currentRestId = existingCart?.restaurantId ?? null;
+    const currentVersion = existingCart?.version ?? 1;
+
+    const existingItemRows = existingCart
+      ? await tx.select().from(cartItems).where(eq(cartItems.cartId, cartId))
+      : [];
+
+    const currentItems: Record<string, number> = {};
+    for (const row of existingItemRows) {
+      currentItems[row.dishId] = row.quantity;
+    }
 
     if (
       input.quantity > 0 &&
@@ -537,7 +591,6 @@ export async function addToCart(
           409,
         );
       }
-      // Clear cart when replace_cart is explicitly requested
       updatedItems = {};
     } else {
       updatedItems = { ...currentItems };
@@ -562,17 +615,41 @@ export async function addToCart(
       updatedItems[dish.id] = nextQty;
     }
 
-    updatedRestaurantId = Object.keys(updatedItems).length > 0 ? restaurant.id : null;
+    updatedRestaurantId =
+      Object.keys(updatedItems).length > 0 ? restaurant.id : null;
     updatedVersion = currentVersion + 1;
 
-    tx.set(cartRef, {
-      uid,
-      restaurantId: updatedRestaurantId,
-      items: updatedItems,
-      version: updatedVersion,
-      createdAt: snap.exists ? (currentData.createdAt ?? ts) : ts,
-      updatedAt: ts,
-    });
+    if (existingCart) {
+      await tx
+        .update(carts)
+        .set({
+          restaurantId: updatedRestaurantId,
+          version: updatedVersion,
+          updatedAt: now,
+        })
+        .where(eq(carts.id, cartId));
+    } else {
+      await tx.insert(carts).values({
+        id: cartId,
+        userId: uid,
+        restaurantId: updatedRestaurantId,
+        version: updatedVersion,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    await tx.delete(cartItems).where(eq(cartItems.cartId, cartId));
+    const entries = Object.entries(updatedItems).filter(([, qty]) => qty > 0);
+    if (entries.length > 0) {
+      await tx.insert(cartItems).values(
+        entries.map(([dishId, quantity]) => ({
+          cartId,
+          dishId,
+          quantity,
+        })),
+      );
+    }
   });
 
   return buildCartView(
@@ -584,24 +661,40 @@ export async function addToCart(
   );
 }
 
-export async function clearCart(uid: string, clock: () => Date = () => new Date()): Promise<CartView> {
+export async function clearCart(
+  uid: string,
+  clock: () => Date = () => new Date(),
+): Promise<CartView> {
   const db = getDb();
-  const cartRef = db.collection(COLLECTIONS.carts).doc(uid);
-  const ts = Timestamp.fromDate(clock());
+  const now = clock();
   let nextVersion = 2;
 
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(cartRef);
-    const currentVersion = Number(snap.data()?.version ?? 1);
-    nextVersion = currentVersion + 1;
-    tx.set(cartRef, {
-      uid,
-      restaurantId: null,
-      items: {},
-      version: nextVersion,
-      createdAt: snap.exists ? (snap.data()?.createdAt ?? ts) : ts,
-      updatedAt: ts,
-    });
+  await db.transaction(async (tx) => {
+    const [existingCart] = await tx
+      .select()
+      .from(carts)
+      .where(eq(carts.userId, uid))
+      .limit(1);
+
+    const cartId = existingCart?.id ?? uid;
+    nextVersion = (existingCart?.version ?? 1) + 1;
+
+    if (existingCart) {
+      await tx
+        .update(carts)
+        .set({ restaurantId: null, version: nextVersion, updatedAt: now })
+        .where(eq(carts.id, cartId));
+      await tx.delete(cartItems).where(eq(cartItems.cartId, cartId));
+    } else {
+      await tx.insert(carts).values({
+        id: cartId,
+        userId: uid,
+        restaurantId: null,
+        version: nextVersion,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
   });
 
   const [profile, cat] = await Promise.all([getProfile(uid), loadCatalogue()]);
@@ -629,23 +722,25 @@ export interface PreviewOrderOutput {
   needs_high_value_ack: boolean;
 }
 
-async function recentOrderedTotal(uid: string, now: Date): Promise<number> {
+async function recentOrderedTotal(
+  uid: string,
+  now: Date,
+  txOrDb: Pick<ReturnType<typeof getDb>, 'select'> = getDb(),
+): Promise<number> {
   const cutoff = new Date(now.getTime() - SPLIT_ORDER_WINDOW_MS);
-  const snap = await getDb()
-    .collection(COLLECTIONS.orders)
-    .where('uid', '==', uid)
-    .get();
+  const rows = await txOrDb
+    .select({ total: orders.total })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.userId, uid),
+        isNull(orders.cancelledAt),
+        gte(orders.placedAt, cutoff),
+      ),
+    );
 
   let sum = 0;
-  for (const doc of snap.docs) {
-    const d = doc.data();
-    if (d.cancelledAt) continue;
-    const placedAt =
-      d.placedAt instanceof Timestamp ? d.placedAt.toDate() : new Date(0);
-    if (placedAt.getTime() >= cutoff.getTime()) {
-      sum += Number(d.total ?? 0);
-    }
-  }
+  for (const r of rows) sum += r.total;
   return sum;
 }
 
@@ -663,15 +758,18 @@ export async function previewOrder(
   const now = clock();
   const cat = await loadCatalogue();
   const db = getDb();
-  const cartSnap = await db.collection(COLLECTIONS.carts).doc(uid).get();
-  const cartData = cartSnap.exists ? cartSnap.data() ?? {} : {};
-  const restId = typeof cartData.restaurantId === 'string' ? cartData.restaurantId : null;
-  const itemsMap = (cartData.items && typeof cartData.items === 'object'
-    ? cartData.items
-    : {}) as Record<string, number>;
-  const cartVersion = Number(cartData.version ?? 1);
 
-  if (!restId || Object.keys(itemsMap).length === 0) {
+  const [cart] = await db
+    .select()
+    .from(carts)
+    .where(eq(carts.userId, uid))
+    .limit(1);
+
+  const itemRows = cart
+    ? await db.select().from(cartItems).where(eq(cartItems.cartId, cart.id))
+    : [];
+
+  if (!cart?.restaurantId || itemRows.length === 0) {
     throw new AppError(
       'EMPTY_CART',
       'Your cart is empty.',
@@ -680,9 +778,14 @@ export async function previewOrder(
     );
   }
 
-  const restaurant = cat.restaurantsById.get(restId);
+  const restaurant = cat.restaurantsById.get(cart.restaurantId);
   if (!restaurant) {
-    throw new AppError('NOT_FOUND', 'Restaurant not found.', 'Clear your cart and try again.', 404);
+    throw new AppError(
+      'NOT_FOUND',
+      'Restaurant not found.',
+      'Clear your cart and try again.',
+      404,
+    );
   }
 
   if (!isRestaurantOpen(restaurant, now)) {
@@ -697,26 +800,42 @@ export async function previewOrder(
   const items: OrderItemSnapshot[] = [];
   let maxPrepMin = 0;
 
-  for (const [dishId, quantity] of Object.entries(itemsMap)) {
-    const dish = cat.dishesById.get(dishId);
+  for (const row of itemRows) {
+    const dish = cat.dishesById.get(row.dishId);
     if (!dish) {
-      throw new AppError('NOT_FOUND', `Dish ${dishId} is no longer available.`, 'Update your cart.', 404);
+      throw new AppError(
+        'NOT_FOUND',
+        `Dish ${row.dishId} is no longer available.`,
+        'Update your cart.',
+        404,
+      );
     }
     const check = checkDish(dish, constraints);
     if (!check.ok) {
-      throw new AppError(check.code, check.reason, 'Remove the unsafe item from your cart.', 409);
+      throw new AppError(
+        check.code,
+        check.reason,
+        'Remove the unsafe item from your cart.',
+        409,
+      );
     }
     if (dish.prepTimeMin > maxPrepMin) maxPrepMin = dish.prepTimeMin;
     items.push({
       dishId: dish.id,
       name: sanitizeName(dish.name),
       unitPrice: dish.price,
-      quantity,
+      quantity: row.quantity,
     });
   }
 
   const totals = computeTotals(items);
-  const etaMin = computeEtaMin(maxPrepMin, profile.lat, profile.lng, restaurant.lat, restaurant.lng);
+  const etaMin = computeEtaMin(
+    maxPrepMin,
+    profile.lat,
+    profile.lng,
+    restaurant.lat,
+    restaurant.lng,
+  );
 
   if (input.maxTotal !== undefined && totals.total > input.maxTotal) {
     throw new AppError(
@@ -737,10 +856,14 @@ export async function previewOrder(
   }
 
   const recentTotal = await recentOrderedTotal(uid, now);
-  const needsHighValueAck = totals.total > HIGH_VALUE_LIMIT_INR || recentTotal + totals.total > HIGH_VALUE_LIMIT_INR;
+  const needsHighValueAck =
+    totals.total > HIGH_VALUE_LIMIT_INR ||
+    recentTotal + totals.total > HIGH_VALUE_LIMIT_INR;
   const warnings: string[] = [];
   if (totals.total > profile.defaultBudget) {
-    warnings.push(`Total ₹${totals.total} exceeds your profile budget of ₹${profile.defaultBudget}.`);
+    warnings.push(
+      `Total ₹${totals.total} exceeds your profile budget of ₹${profile.defaultBudget}.`,
+    );
   }
   if (needsHighValueAck) {
     warnings.push(
@@ -758,22 +881,21 @@ export async function previewOrder(
   });
   const expiresAt = new Date(now.getTime() + PREVIEW_TTL_MS);
 
-  await db.collection(COLLECTIONS.previews).doc(idHash).set({
+  await db.insert(previews).values({
     idHash,
-    uid,
+    userId: uid,
     restaurantId: restaurant.id,
-    cartVersion,
+    cartVersion: cart.version,
     snapshotHash,
     total: totals.total,
     etaMin,
     prepTimeMin: maxPrepMin,
-    items,
     address: profile.address,
     needsHighValueAck,
-    expiresAt: Timestamp.fromDate(expiresAt),
+    expiresAt,
     usedAt: null,
     orderId: null,
-    createdAt: Timestamp.fromDate(now),
+    createdAt: now,
   });
 
   return {
@@ -820,21 +942,19 @@ export async function placeOrder(
   const now = clock();
   const idHash = hashConfirmationId(input.confirmationId.trim());
   const db = getDb();
-  const previewRef = db.collection(COLLECTIONS.previews).doc(idHash);
-  const cartRef = db.collection(COLLECTIONS.carts).doc(uid);
   const profile = requireCompleteProfile(await getProfile(uid));
   const cat = await loadCatalogue();
-  const recentTotal = await recentOrderedTotal(uid, now);
 
   let result: PlaceOrderOutput | null = null;
 
-  await db.runTransaction(async (tx) => {
-    const [previewSnap, cartSnap] = await Promise.all([
-      tx.get(previewRef),
-      tx.get(cartRef),
-    ]);
+  await db.transaction(async (tx) => {
+    const [p] = await tx
+      .select()
+      .from(previews)
+      .where(eq(previews.idHash, idHash))
+      .limit(1);
 
-    if (!previewSnap.exists) {
+    if (!p) {
       throw new AppError(
         'CONFIRMATION_INVALID',
         'Confirmation id not found.',
@@ -843,8 +963,7 @@ export async function placeOrder(
       );
     }
 
-    const p = previewSnap.data() ?? {};
-    if (p.uid !== uid) {
+    if (p.userId !== uid) {
       throw new AppError(
         'CONFIRMATION_INVALID',
         'Confirmation id does not belong to you.',
@@ -854,21 +973,23 @@ export async function placeOrder(
     }
 
     // Idempotent replay: a used confirmation returns the order it already created.
-    if (p.usedAt !== null && p.usedAt !== undefined && typeof p.orderId === 'string') {
-      const existingOrderSnap = await tx.get(db.collection(COLLECTIONS.orders).doc(p.orderId));
-      const od = existingOrderSnap.data();
+    if (p.usedAt !== null && p.orderId) {
+      const [existingOrder] = await tx
+        .select()
+        .from(orders)
+        .where(eq(orders.id, p.orderId))
+        .limit(1);
+
       result = {
         order_id: p.orderId,
-        status: (od?.status ?? 'PLACED') as OrderStatus,
-        total: Number(od?.total ?? p.total),
-        eta_min: Number(od?.etaMin ?? p.etaMin),
+        status: (existingOrder?.status ?? 'PLACED') as OrderStatus,
+        total: existingOrder?.total ?? p.total,
+        eta_min: existingOrder?.etaMin ?? p.etaMin,
       };
       return;
     }
 
-    const expiresAt =
-      p.expiresAt instanceof Timestamp ? p.expiresAt.toDate() : new Date(0);
-    if (expiresAt.getTime() <= now.getTime()) {
+    if (p.expiresAt.getTime() <= now.getTime()) {
       throw new AppError(
         'CONFIRMATION_EXPIRED',
         'This order preview has expired.',
@@ -877,9 +998,14 @@ export async function placeOrder(
       );
     }
 
-    const cartData = cartSnap.exists ? cartSnap.data() ?? {} : {};
-    const currentVersion = Number(cartData.version ?? 1);
-    if (currentVersion !== Number(p.cartVersion)) {
+    const [cart] = await tx
+      .select()
+      .from(carts)
+      .where(eq(carts.userId, uid))
+      .limit(1);
+
+    const currentVersion = cart?.version ?? 1;
+    if (currentVersion !== p.cartVersion) {
       throw new AppError(
         'CART_CHANGED',
         'Your cart or profile changed after the preview.',
@@ -888,7 +1014,7 @@ export async function placeOrder(
       );
     }
 
-    const restaurant = cat.restaurantsById.get(String(p.restaurantId));
+    const restaurant = cat.restaurantsById.get(p.restaurantId);
     if (!restaurant || !isRestaurantOpen(restaurant, now)) {
       throw new AppError(
         'RESTAURANT_CLOSED',
@@ -898,24 +1024,38 @@ export async function placeOrder(
       );
     }
 
-    const itemsMap = (cartData.items && typeof cartData.items === 'object'
-      ? cartData.items
-      : {}) as Record<string, number>;
+    const itemRows = cart
+      ? await tx.select().from(cartItems).where(eq(cartItems.cartId, cart.id))
+      : [];
+
     const currentItems: OrderItemSnapshot[] = [];
-    for (const [dishId, quantity] of Object.entries(itemsMap)) {
-      const dish = cat.dishesById.get(dishId);
+    for (const row of itemRows) {
+      const dish = cat.dishesById.get(row.dishId);
       if (!dish) {
-        throw new AppError('CART_CHANGED', 'A dish in your cart is no longer available.', 'Review your cart.', 409);
+        throw new AppError(
+          'CART_CHANGED',
+          'A dish in your cart is no longer available.',
+          'Review your cart.',
+          409,
+        );
       }
-      const safety = checkDish(dish, { diet: profile.diet, allergens: profile.allergens });
+      const safety = checkDish(dish, {
+        diet: profile.diet,
+        allergens: profile.allergens,
+      });
       if (!safety.ok) {
-        throw new AppError(safety.code, safety.reason, 'Remove the unsafe item and preview again.', 409);
+        throw new AppError(
+          safety.code,
+          safety.reason,
+          'Remove the unsafe item and preview again.',
+          409,
+        );
       }
       currentItems.push({
         dishId: dish.id,
         name: sanitizeName(dish.name),
         unitPrice: dish.price,
-        quantity,
+        quantity: row.quantity,
       });
     }
 
@@ -936,8 +1076,10 @@ export async function placeOrder(
       );
     }
 
+    const recentTotal = await recentOrderedTotal(uid, now, tx);
     const requiresHighValue =
-      totals.total > HIGH_VALUE_LIMIT_INR || recentTotal + totals.total > HIGH_VALUE_LIMIT_INR;
+      totals.total > HIGH_VALUE_LIMIT_INR ||
+      recentTotal + totals.total > HIGH_VALUE_LIMIT_INR;
     if (requiresHighValue && input.acknowledgeHighValue !== true) {
       throw new AppError(
         'HIGH_VALUE_ACK_REQUIRED',
@@ -947,49 +1089,98 @@ export async function placeOrder(
       );
     }
 
-    const orderRef = db.collection(COLLECTIONS.orders).doc();
-    const ts = Timestamp.fromDate(now);
+    const orderId = `ord_${randomUUID()}`;
 
-    tx.update(previewRef, {
-      usedAt: ts,
-      orderId: orderRef.id,
-    });
+    // Atomic single-use claim on the preview row.
+    const claimed = await tx
+      .update(previews)
+      .set({ usedAt: now, orderId })
+      .where(and(eq(previews.idHash, idHash), isNull(previews.usedAt)))
+      .returning({ idHash: previews.idHash });
 
-    tx.set(orderRef, {
-      uid,
+    if (claimed.length === 0) {
+      const [replayed] = await tx
+        .select()
+        .from(previews)
+        .where(eq(previews.idHash, idHash))
+        .limit(1);
+      if (replayed?.orderId) {
+        const [existingOrder] = await tx
+          .select()
+          .from(orders)
+          .where(eq(orders.id, replayed.orderId))
+          .limit(1);
+        result = {
+          order_id: replayed.orderId,
+          status: (existingOrder?.status ?? 'PLACED') as OrderStatus,
+          total: existingOrder?.total ?? p.total,
+          eta_min: existingOrder?.etaMin ?? p.etaMin,
+        };
+        return;
+      }
+      throw new AppError(
+        'CONFIRMATION_INVALID',
+        'Confirmation id has already been used.',
+        'Call preview_order again.',
+        409,
+      );
+    }
+
+    await tx.insert(orders).values({
+      id: orderId,
+      userId: uid,
       restaurantId: restaurant.id,
-      items: currentItems,
       total: totals.total,
       address: profile.address,
       status: 'PLACED',
-      placedAt: ts,
-      etaMin: Number(p.etaMin),
-      prepTimeMin: Number(p.prepTimeMin ?? 15),
+      placedAt: now,
+      etaMin: p.etaMin,
+      prepTimeMin: p.prepTimeMin,
       cancelledAt: null,
       previewIdHash: idHash,
-      createdAt: ts,
-      updatedAt: ts,
+      createdAt: now,
+      updatedAt: now,
     });
 
-    tx.set(cartRef, {
-      uid,
-      restaurantId: null,
-      items: {},
-      version: currentVersion + 1,
-      createdAt: cartSnap.exists ? (cartData.createdAt ?? ts) : ts,
-      updatedAt: ts,
-    });
+    if (currentItems.length > 0) {
+      await tx.insert(orderItems).values(
+        currentItems.map((i) => ({
+          orderId,
+          dishId: i.dishId,
+          name: i.name,
+          unitPrice: i.unitPrice,
+          quantity: i.quantity,
+        })),
+      );
+    }
+
+    if (cart) {
+      await tx
+        .update(carts)
+        .set({
+          restaurantId: null,
+          version: currentVersion + 1,
+          updatedAt: now,
+        })
+        .where(eq(carts.id, cart.id));
+      await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
+    }
 
     result = {
-      order_id: orderRef.id,
+      order_id: orderId,
       status: 'PLACED',
       total: totals.total,
-      eta_min: Number(p.etaMin),
+      eta_min: p.etaMin,
     };
   });
 
   if (!result) {
-    throw new AppError('INTERNAL_ERROR', 'Order could not be placed.', 'Please try again.', 500);
+    throw new AppError(
+      'INTERNAL_ERROR',
+      'Order could not be placed.',
+      'Please try again.',
+      500,
+    );
   }
   return result;
 }
@@ -1008,29 +1199,47 @@ export async function trackOrder(
   orderId: string,
   clock: () => Date = () => new Date(),
 ): Promise<TrackOrderOutput> {
-  const snap = await getDb().collection(COLLECTIONS.orders).doc(orderId).get();
-  if (!snap.exists || snap.data()?.uid !== uid) {
-    throw new AppError('NOT_FOUND', 'Order not found.', 'Check the order_id and try again.', 404);
+  const [order] = await getDb()
+    .select()
+    .from(orders)
+    .where(eq(orders.id, orderId))
+    .limit(1);
+
+  if (!order || order.userId !== uid) {
+    throw new AppError(
+      'NOT_FOUND',
+      'Order not found.',
+      'Check the order_id and try again.',
+      404,
+    );
   }
 
-  const d = snap.data() ?? {};
-  const placedAt = d.placedAt instanceof Timestamp ? d.placedAt.toDate() : new Date(0);
-  const cancelledAt = d.cancelledAt instanceof Timestamp ? d.cancelledAt.toDate() : null;
-  const etaMin = Number(d.etaMin ?? 20);
-  const prepTimeMin = Number(d.prepTimeMin ?? 15);
   const simSpeed = getSimSpeed();
   const now = clock();
 
-  const status = computeOrderStatus(placedAt, now, etaMin, prepTimeMin, cancelledAt, simSpeed);
-  const elapsedSimMin = Math.max(0, ((now.getTime() - placedAt.getTime()) / 60_000) * simSpeed);
-  const remainingEta = status === 'DELIVERED' || status === 'CANCELLED' ? 0 : Math.max(0, Math.ceil(etaMin - elapsedSimMin));
+  const status = computeOrderStatus(
+    order.placedAt,
+    now,
+    order.etaMin,
+    order.prepTimeMin,
+    order.cancelledAt,
+    simSpeed,
+  );
+  const elapsedSimMin = Math.max(
+    0,
+    ((now.getTime() - order.placedAt.getTime()) / 60_000) * simSpeed,
+  );
+  const remainingEta =
+    status === 'DELIVERED' || status === 'CANCELLED'
+      ? 0
+      : Math.max(0, Math.ceil(order.etaMin - elapsedSimMin));
 
   return {
-    order_id: snap.id,
+    order_id: order.id,
     status,
-    placed_at: placedAt.toISOString(),
+    placed_at: order.placedAt.toISOString(),
     eta_min: remainingEta,
-    timeline: buildOrderTimeline(placedAt, etaMin, prepTimeMin, simSpeed),
+    timeline: buildOrderTimeline(order.placedAt, order.etaMin, order.prepTimeMin, simSpeed),
     can_cancel: status === 'PLACED' || status === 'ACCEPTED',
   };
 }
@@ -1041,30 +1250,40 @@ export async function cancelOrder(
   clock: () => Date = () => new Date(),
 ): Promise<{ order_id: string; status: OrderStatus }> {
   const db = getDb();
-  const ref = db.collection(COLLECTIONS.orders).doc(orderId);
   const now = clock();
   const simSpeed = getSimSpeed();
 
   let finalStatus: OrderStatus = 'CANCELLED';
 
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    if (!snap.exists || snap.data()?.uid !== uid) {
-      throw new AppError('NOT_FOUND', 'Order not found.', 'Check the order_id and try again.', 404);
+  await db.transaction(async (tx) => {
+    const [order] = await tx
+      .select()
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .limit(1);
+
+    if (!order || order.userId !== uid) {
+      throw new AppError(
+        'NOT_FOUND',
+        'Order not found.',
+        'Check the order_id and try again.',
+        404,
+      );
     }
 
-    const d = snap.data() ?? {};
-    const placedAt = d.placedAt instanceof Timestamp ? d.placedAt.toDate() : new Date(0);
-    const cancelledAt = d.cancelledAt instanceof Timestamp ? d.cancelledAt.toDate() : null;
-    if (cancelledAt) {
-      // Idempotent cancel
+    if (order.cancelledAt) {
       finalStatus = 'CANCELLED';
       return;
     }
 
-    const etaMin = Number(d.etaMin ?? 20);
-    const prepTimeMin = Number(d.prepTimeMin ?? 15);
-    const status = computeOrderStatus(placedAt, now, etaMin, prepTimeMin, null, simSpeed);
+    const status = computeOrderStatus(
+      order.placedAt,
+      now,
+      order.etaMin,
+      order.prepTimeMin,
+      null,
+      simSpeed,
+    );
 
     if (status !== 'PLACED' && status !== 'ACCEPTED') {
       throw new AppError(
@@ -1075,12 +1294,14 @@ export async function cancelOrder(
       );
     }
 
-    const ts = Timestamp.fromDate(now);
-    tx.update(ref, {
-      status: 'CANCELLED',
-      cancelledAt: ts,
-      updatedAt: ts,
-    });
+    await tx
+      .update(orders)
+      .set({
+        status: 'CANCELLED',
+        cancelledAt: now,
+        updatedAt: now,
+      })
+      .where(eq(orders.id, order.id));
     finalStatus = 'CANCELLED';
   });
 
