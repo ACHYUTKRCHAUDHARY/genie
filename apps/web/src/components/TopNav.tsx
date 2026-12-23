@@ -2,10 +2,11 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { KeyRound, LogOut, MessageSquare, User } from 'lucide-react';
+import { KeyRound, LogOut, MessageSquare, User, Users } from 'lucide-react';
 
 const NAV = [
   { href: '/', label: 'Genie', icon: MessageSquare },
+  { href: '/group', label: 'Group', icon: Users },
   { href: '/profile', label: 'Profile', icon: User },
   { href: '/tokens', label: 'Tokens', icon: KeyRound },
 ];

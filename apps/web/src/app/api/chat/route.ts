@@ -9,6 +9,7 @@ import {
   extractConstraints,
   type StatedConstraints,
 } from '@/lib/agent/constraints';
+import { parseChatIntent } from '@/lib/agent/intents';
 import { callMcpTool } from '@/lib/agent/mcp-client';
 import { handleRouteError, requireUserId } from '@/lib/http';
 
@@ -125,6 +126,109 @@ export async function POST(req: NextRequest) {
     // 2. Extract and persist hard constraints in code.
     state.constraints = extractConstraints(message, state.constraints);
     sessionStore.set(key, state);
+
+    // 2b. Handle multi-turn edits & one-question clarifications before searching.
+    const intent = parseChatIntent(message);
+    if (intent.kind === 'clarify') {
+      return NextResponse.json({
+        reply: intent.question,
+        tools: [],
+        pendingPreview: null,
+        cartUpdated: false,
+      });
+    }
+
+    if (intent.kind === 'set_quantity' || intent.kind === 'remove_item') {
+      const cartRes = await callMcpTool(mcpUrl, token, 'view_cart', {});
+      const cartData = (cartRes.structuredContent ?? {}) as {
+        items?: Array<{ dish_id: string; name: string; quantity: number }>;
+      };
+      const items = cartData.items ?? [];
+
+      if (items.length === 0) {
+        return NextResponse.json({
+          reply: 'Your cart is currently empty. Tell me what you would like to order first.',
+          tools: [
+            {
+              id: `t_${Date.now()}`,
+              tool: 'view_cart',
+              label: 'Checking cart',
+              state: cartRes.ok ? 'done' : 'failed',
+              durationMs: cartRes.durationMs,
+              resultSummary: cartRes.text,
+            },
+          ],
+          pendingPreview: null,
+          cartUpdated: false,
+        });
+      }
+
+      const target =
+        intent.kind === 'set_quantity'
+          ? items.length === 1
+            ? items[0]
+            : null
+          : items.find((i) => i.name.toLowerCase().includes(intent.query));
+
+      if (!target) {
+        const names = items.map((i) => i.name).join(', ');
+        return NextResponse.json({
+          reply:
+            intent.kind === 'set_quantity'
+              ? `Which dish should I update to ${intent.quantity}? Your cart has: ${names}.`
+              : `I could not find "${intent.query}" in your cart. Your cart has: ${names}.`,
+          tools: [
+            {
+              id: `t_${Date.now()}`,
+              tool: 'view_cart',
+              label: 'Checking cart',
+              state: 'done',
+              durationMs: cartRes.durationMs,
+              resultSummary: cartRes.text,
+            },
+          ],
+          pendingPreview: null,
+          cartUpdated: false,
+        });
+      }
+
+      const nextQty = intent.kind === 'remove_item' ? 0 : intent.quantity;
+      const editRes = await callMcpTool(mcpUrl, token, 'add_to_cart', {
+        dish_id: target.dish_id,
+        quantity: nextQty,
+        mode: 'set',
+      });
+      state.pending = null;
+      sessionStore.set(key, state);
+
+      return NextResponse.json({
+        reply: editRes.ok
+          ? nextQty === 0
+            ? `Removed ${target.name} from your cart.`
+            : `Updated ${target.name} to quantity ${nextQty}.`
+          : editRes.text,
+        tools: [
+          {
+            id: `t_${Date.now()}_v`,
+            tool: 'view_cart',
+            label: 'Checking cart',
+            state: 'done',
+            durationMs: cartRes.durationMs,
+            resultSummary: cartRes.text,
+          },
+          {
+            id: `t_${Date.now()}_u`,
+            tool: 'add_to_cart',
+            label: nextQty === 0 ? 'Removing item' : 'Updating quantity',
+            state: editRes.ok ? 'done' : 'failed',
+            durationMs: editRes.durationMs,
+            resultSummary: editRes.text,
+          },
+        ],
+        pendingPreview: null,
+        cartUpdated: editRes.ok,
+      });
+    }
 
     // 3. Call /mcp search_restaurants using code-enforced constraints (model cannot drop them).
     const searchArgs: Record<string, unknown> = { limit: 5 };

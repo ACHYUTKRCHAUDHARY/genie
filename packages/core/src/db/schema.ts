@@ -199,3 +199,40 @@ export const orderItems = pgTable(
   },
   (t) => [primaryKey({ columns: [t.orderId, t.dishId] })],
 );
+
+export const groupCarts = pgTable(
+  'group_carts',
+  {
+    id: text('id').primaryKey(),
+    inviteCode: text('invite_code').notNull().unique(),
+    hostUserId: text('host_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    restaurantId: text('restaurant_id').references(() => restaurants.id),
+    strictSafety: boolean('strict_safety').notNull().default(true),
+    status: text('status').notNull().default('OPEN'),
+    version: integer('version').notNull().default(1),
+    orderId: text('order_id'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('group_carts_host_idx').on(t.hostUserId)],
+);
+
+export const groupCartItems = pgTable(
+  'group_cart_items',
+  {
+    groupCartId: text('group_cart_id')
+      .notNull()
+      .references(() => groupCarts.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    dishId: text('dish_id')
+      .notNull()
+      .references(() => dishes.id, { onDelete: 'cascade' }),
+    quantity: integer('quantity').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.groupCartId, t.userId, t.dishId] })],
+);
