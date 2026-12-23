@@ -28,10 +28,21 @@ describe('Genie constraint extraction', () => {
     expect(turn2.maxTotal).toBe(250);
   });
 
-  it('handles Hinglish spice and allergen terms', () => {
+  it('handles Hinglish spice, budget, ETA, diet, and allergen terms', () => {
     const c = extractConstraints('teekha paneer bina moongphali');
     expect(c.spiceLevel).toBe(3);
     expect(c.excludeAllergens).toEqual(['peanut']);
+
+    const c2 = extractConstraints(
+      '300 ke andar 25 min mein bahut teekha shakahari khana, bina kaju aur bina dahi, moongphali mat daalna',
+    );
+    expect(c2).toEqual({
+      maxTotal: 300,
+      maxEtaMin: 25,
+      spiceLevel: 4,
+      diet: 'veg',
+      excludeAllergens: ['dairy', 'peanut', 'tree_nut'],
+    });
   });
 });
 

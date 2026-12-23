@@ -11,16 +11,20 @@ import {
   Flame,
   Info,
   Leaf,
+  Mic,
+  MicOff,
   Send,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Volume2,
+  VolumeX,
   X,
   Zap,
 } from 'lucide-react';
 import { CartPanel, type CartViewData } from './CartPanel';
 import { DishCard, type DishCardItem } from './DishCard';
-import { OrderCard } from './OrderCard';
+import { formatOrderStatusUpdate, OrderCard } from './OrderCard';
 import { PreviewCard, type PreviewCardData } from './PreviewCard';
 import { ToolRow, type ToolTraceEntry } from './ToolRow';
 import { TopNav } from './TopNav';
@@ -42,6 +46,11 @@ interface ProfileSummary {
   defaultBudget: number;
 }
 
+interface UsualDishItem extends DishCardItem {
+  restaurant_name: string;
+  order_count: number;
+}
+
 const FILTER_CHIPS = [
   { id: 'under300', label: 'Under ₹300', icon: Sparkles },
   { id: 'spicy', label: 'Spicy', icon: Flame },
@@ -50,12 +59,6 @@ const FILTER_CHIPS = [
   { id: 'peanutFree', label: 'Peanut-free', icon: ShieldCheck },
   { id: 'dairyFree', label: 'Dairy-free', icon: Zap },
 ] as const;
-
-const QUICK_PROMPTS = [
-  { text: 'Something spicy under ₹300 in 30 minutes, no peanuts', tag: 'Popular' },
-  { text: 'Light Jain dinner under ₹350', tag: 'Jain' },
-  { text: 'Dairy-free vegetarian meal under ₹400', tag: 'Allergy-safe' },
-];
 
 export function GenieShell() {
   const [chatId] = useState(() => `chat_${Date.now()}`);
@@ -70,25 +73,89 @@ export function GenieShell() {
   const [cartLoading, setCartLoading] = useState(true);
   const [cartError, setCartError] = useState<string | null>(null);
   const [profile, setProfile] = useState<ProfileSummary | null>(null);
+  const [usuals, setUsuals] = useState<UsualDishItem[]>([]);
   const [addingId, setAddingId] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewCardData | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [needsAuth, setNeedsAuth] = useState(false);
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const w = window as unknown as {
+      SpeechRecognition?: unknown;
+      webkitSpeechRecognition?: unknown;
+    };
+    setVoiceSupported(Boolean(w.SpeechRecognition || w.webkitSpeechRecognition));
+    return () => {
+      recognitionRef.current?.stop();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const speakText = useCallback(
+    (text: string) => {
+      if (!speakReplies || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        return;
+      }
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'en-IN';
+      window.speechSynthesis.speak(utterance);
+    },
+    [speakReplies],
+  );
 
   const heroCopy = useMemo(() => {
     const h = new Date().getHours();
     if (h >= 22 || h < 5) {
-      return { eyebrow: 'Late-night Genie', title: 'Midnight munchies, checked.' };
+      return {
+        eyebrow: 'Late-night Genie',
+        title: 'Midnight munchies, checked.',
+        prompts: [
+          { text: 'Quick late-night snack under ₹250 in 25 minutes', tag: 'Late-night' },
+          { text: 'Something spicy under ₹300, no peanuts', tag: 'Popular' },
+          { text: 'Light veg bowl under ₹300', tag: 'Easy' },
+        ],
+      };
     }
     if (h >= 5 && h < 11) {
-      return { eyebrow: 'Morning Genie', title: 'Fresh start, zero guesswork.' };
+      return {
+        eyebrow: 'Morning Genie',
+        title: 'Fresh start, zero guesswork.',
+        prompts: [
+          { text: 'Light vegetarian breakfast under ₹250 in 25 minutes', tag: 'Morning' },
+          { text: 'South Indian breakfast under ₹200', tag: 'Fast' },
+          { text: 'Dairy-free morning meal under ₹300', tag: 'Allergy-safe' },
+        ],
+      };
     }
     if (h >= 11 && h < 16) {
-      return { eyebrow: 'Lunch Rush Genie', title: 'Fast lunch before your next call?' };
+      return {
+        eyebrow: 'Lunch Rush Genie',
+        title: 'Fast lunch before your next call?',
+        prompts: [
+          { text: 'Something spicy under ₹300 in 30 minutes, no peanuts', tag: 'Popular' },
+          { text: 'Quick veg lunch meal under ₹280', tag: 'Fast' },
+          { text: 'Light Jain lunch under ₹350', tag: 'Jain' },
+        ],
+      };
     }
-    return { eyebrow: 'Evening Cravings', title: 'What are you craving tonight?' };
+    return {
+      eyebrow: 'Evening Cravings',
+      title: 'What are you craving tonight?',
+      prompts: [
+        { text: 'Something spicy under ₹300 in 30 minutes, no peanuts', tag: 'Popular' },
+        { text: 'Light Jain dinner under ₹350', tag: 'Jain' },
+        { text: 'Dairy-free vegetarian meal under ₹400', tag: 'Allergy-safe' },
+      ],
+    };
   }, []);
 
   const flashToast = useCallback((msg: string) => {
@@ -120,6 +187,12 @@ export function GenieShell() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { profile?: ProfileSummary } | null) => {
         if (d?.profile) setProfile(d.profile);
+      })
+      .catch(() => {});
+    fetch('/api/orders/usual?limit=4')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { items?: UsualDishItem[] } | null) => {
+        if (d?.items) setUsuals(d.items);
       })
       .catch(() => {});
   }, [refreshCart]);
@@ -197,18 +270,20 @@ export function GenieShell() {
         return;
       }
 
+      const replyText = data.reply ?? 'Done.';
       setMessages((prev) => [
         ...prev,
         {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text: data.reply ?? 'Done.',
+          text: replyText,
           tools: data.tools,
           dishes: data.dishes,
           orderId: data.order?.order_id,
           orderTotal: data.order?.total,
         },
       ]);
+      speakText(replyText);
 
       if (data.cartUpdated) await refreshCart();
     } catch {
@@ -224,6 +299,57 @@ export function GenieShell() {
       setSending(false);
       setShuffling(false);
     }
+  }
+
+  function toggleVoiceInput() {
+    if (!voiceSupported) {
+      flashToast('Voice input is not supported in this browser.');
+      return;
+    }
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    type SpeechRecognitionCtor = new () => {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onerror: (() => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+    const w = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+    if (!Ctor) return;
+
+    const rec = new Ctor();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript?.trim() ?? '';
+      if (transcript) {
+        // Transcript always flows through normal handleSend -> server confirmation gate.
+        void handleSend(transcript);
+      }
+    };
+    rec.onerror = () => {
+      setListening(false);
+      flashToast('Could not hear that clearly. Please try again.');
+    };
+    rec.onend = () => {
+      setListening(false);
+      recognitionRef.current = null;
+    };
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
   }
 
   function handleSurpriseMe() {
@@ -358,6 +484,28 @@ export function GenieShell() {
     }
   }
 
+  const handleOrderStatusChange = useCallback(
+    (orderId: string, status: string, etaMin: number) => {
+      const updateText = formatOrderStatusUpdate(orderId, status, etaMin);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `os_${orderId}_${status}`,
+          role: 'assistant',
+          text: updateText,
+        },
+      ]);
+      flashToast(
+        status === 'DELIVERED'
+          ? 'Order delivered!'
+          : status === 'CANCELLED'
+            ? 'Order cancelled'
+            : `Order update: ${status.replace(/_/g, ' ').toLowerCase()}`,
+      );
+    },
+    [flashToast],
+  );
+
   const itemCount = cart?.items.reduce((s, i) => s + i.quantity, 0) ?? 0;
 
   return (
@@ -453,9 +601,9 @@ export function GenieShell() {
                   )}
                 </div>
 
-                {/* Quick-start prompt cards */}
+                {/* Quick-start prompt cards (time-of-day aware) */}
                 <div className="mx-auto mt-6 grid max-w-lg grid-cols-1 gap-2.5 text-left">
-                  {QUICK_PROMPTS.map((ex) => (
+                  {heroCopy.prompts.map((ex) => (
                     <button
                       key={ex.text}
                       type="button"
@@ -470,6 +618,25 @@ export function GenieShell() {
                     </button>
                   ))}
                 </div>
+
+                {/* Your usuals (re-checked against current profile & open hours) */}
+                {usuals.length > 0 && (
+                  <div className="mx-auto mt-6 max-w-lg text-left">
+                    <p className="mb-2 text-xs font-bold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                      Your usuals · safety re-checked
+                    </p>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {usuals.map((u) => (
+                        <DishCard
+                          key={u.id}
+                          dish={u}
+                          adding={addingId === u.id}
+                          onAdd={handleAddDish}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               messages.map((m) => (
@@ -498,7 +665,13 @@ export function GenieShell() {
                   )}
                   {m.orderId && (
                     <div className="w-full max-w-md">
-                      <OrderCard orderId={m.orderId} initialTotal={m.orderTotal} />
+                      <OrderCard
+                        orderId={m.orderId}
+                        initialTotal={m.orderTotal}
+                        onStatusChange={(status, etaMin) =>
+                          handleOrderStatusChange(m.orderId!, status, etaMin)
+                        }
+                      />
                     </div>
                   )}
                 </div>
@@ -565,6 +738,45 @@ export function GenieShell() {
                 placeholder="Order something spicy under ₹300, no peanuts..."
                 className="min-h-[44px] flex-1 bg-transparent text-sm outline-none"
               />
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                disabled={sending || shuffling}
+                className="inline-flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center rounded-xl border transition-all active:scale-95 disabled:opacity-40"
+                style={{
+                  backgroundColor: listening ? 'var(--accent-soft)' : 'rgba(255,255,255,0.05)',
+                  borderColor: listening ? 'rgba(249,115,22,0.7)' : 'var(--border)',
+                  color: listening ? 'var(--accent)' : 'var(--text-muted)',
+                }}
+                aria-label={listening ? 'Stop voice input' : 'Start voice input'}
+                aria-pressed={listening}
+                title={voiceSupported ? (listening ? 'Listening...' : 'Speak your order') : 'Voice input unsupported in this browser'}
+              >
+                {listening ? <MicOff className="h-4 w-4 animate-pulse" /> : <Mic className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSpeakReplies((v) => {
+                    const next = !v;
+                    if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                      window.speechSynthesis.cancel();
+                    }
+                    return next;
+                  });
+                }}
+                className="inline-flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center rounded-xl border transition-all active:scale-95"
+                style={{
+                  backgroundColor: speakReplies ? 'var(--accent-soft)' : 'rgba(255,255,255,0.05)',
+                  borderColor: speakReplies ? 'rgba(249,115,22,0.7)' : 'var(--border)',
+                  color: speakReplies ? 'var(--accent)' : 'var(--text-muted)',
+                }}
+                aria-label={speakReplies ? 'Mute spoken replies' : 'Read replies aloud'}
+                aria-pressed={speakReplies}
+                title={speakReplies ? 'Spoken replies on' : 'Spoken replies off'}
+              >
+                {speakReplies ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              </button>
               <button
                 type="button"
                 onClick={handleSurpriseMe}

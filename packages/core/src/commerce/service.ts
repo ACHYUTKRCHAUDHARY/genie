@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, gte, isNull } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull } from 'drizzle-orm';
 import { getProfile } from '../auth/users';
 import { loadCatalogue } from '../catalogue';
 import { cartItems, carts, getDb, orderItems, orders, previews } from '../db';
@@ -1306,4 +1306,99 @@ export async function cancelOrder(
   });
 
   return { order_id: orderId, status: finalStatus };
+}
+
+export interface UsualDishOutput extends SafeDishOutput {
+  restaurant_id: string;
+  restaurant_name: string;
+  order_count: number;
+}
+
+/**
+ * Returns the user's most frequently ordered dishes from past non-cancelled orders,
+ * re-checking every dish against current profile diet/allergens and opening hours.
+ */
+export async function getUsualDishes(
+  uid: string,
+  limit = 4,
+  clock: () => Date = () => new Date(),
+): Promise<{ items: UsualDishOutput[]; hidden_count: number }> {
+  const profile = await getProfile(uid);
+  if (!profile) return { items: [], hidden_count: 0 };
+
+  const db = getDb();
+  const pastOrders = await db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(and(eq(orders.userId, uid), isNull(orders.cancelledAt)))
+    .orderBy(desc(orders.placedAt))
+    .limit(20);
+
+  if (pastOrders.length === 0) return { items: [], hidden_count: 0 };
+
+  const pastItems = await db
+    .select({ dishId: orderItems.dishId, quantity: orderItems.quantity })
+    .from(orderItems)
+    .where(
+      inArray(
+        orderItems.orderId,
+        pastOrders.map((o) => o.id),
+      ),
+    );
+
+  const counts = new Map<string, number>();
+  for (const row of pastItems) {
+    counts.set(row.dishId, (counts.get(row.dishId) ?? 0) + row.quantity);
+  }
+
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const cat = await loadCatalogue();
+  const now = clock();
+  const safe: UsualDishOutput[] = [];
+  let hiddenCount = 0;
+
+  for (const [dishId, count] of ranked) {
+    const dish = cat.dishesById.get(dishId);
+    const restaurant = dish ? cat.restaurantsById.get(dish.restaurantId) : undefined;
+    if (!dish || !restaurant) continue;
+
+    if (!isRestaurantOpen(restaurant, now)) {
+      hiddenCount++;
+      continue;
+    }
+
+    const safety = checkDish(dish, {
+      diet: profile.diet,
+      allergens: profile.allergens,
+    });
+    if (!safety.ok) {
+      hiddenCount++;
+      continue;
+    }
+
+    safe.push({
+      id: dish.id,
+      name: sanitizeName(dish.name),
+      price: dish.price,
+      diet_class: dish.dietClass,
+      jain_friendly: dish.jainFriendly,
+      spice_level: dish.spiceLevel,
+      prep_time_min: dish.prepTimeMin,
+      rating: dish.rating,
+      eta_min: computeEtaMin(
+        dish.prepTimeMin,
+        profile.lat,
+        profile.lng,
+        restaurant.lat,
+        restaurant.lng,
+      ),
+      restaurant_id: restaurant.id,
+      restaurant_name: sanitizeName(restaurant.name),
+      order_count: count,
+    });
+
+    if (safe.length >= Math.min(Math.max(limit, 1), 10)) break;
+  }
+
+  return { items: safe, hidden_count: hiddenCount };
 }

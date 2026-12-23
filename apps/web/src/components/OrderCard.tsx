@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Clock, XCircle } from 'lucide-react';
 
 const STEPS = [
@@ -19,12 +19,36 @@ interface OrderStatusData {
   total?: number;
 }
 
+export function formatOrderStatusUpdate(
+  orderId: string,
+  status: string,
+  etaMin: number,
+): string {
+  const shortId = orderId.slice(0, 12);
+  switch (status) {
+    case 'ACCEPTED':
+      return `Order ${shortId} was accepted by the restaurant! Estimated delivery in ${etaMin} min.`;
+    case 'PREPARING':
+      return `Your food for order ${shortId} is being prepared now (~${etaMin} min left).`;
+    case 'OUT_FOR_DELIVERY':
+      return `Order ${shortId} is out for delivery! Arriving in ~${etaMin} min.`;
+    case 'DELIVERED':
+      return `Order ${shortId} has been delivered. Enjoy your meal!`;
+    case 'CANCELLED':
+      return `Order ${shortId} has been cancelled.`;
+    default:
+      return `Order ${shortId} status updated: ${status}.`;
+  }
+}
+
 export function OrderCard({
   orderId,
   initialTotal,
+  onStatusChange,
 }: {
   orderId: string;
   initialTotal?: number;
+  onStatusChange?: (status: string, etaMin: number) => void;
 }) {
   const [data, setData] = useState<OrderStatusData>({
     order_id: orderId,
@@ -34,6 +58,9 @@ export function OrderCard({
     total: initialTotal,
   });
   const [cancelling, setCancelling] = useState(false);
+  const lastReportedRef = useRef<string>('PLACED');
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
 
   useEffect(() => {
     let source: EventSource | null = null;
@@ -47,6 +74,10 @@ export function OrderCard({
         try {
           const parsed = JSON.parse((evt as MessageEvent).data) as OrderStatusData;
           setData((prev) => ({ ...prev, ...parsed }));
+          if (parsed.status && parsed.status !== lastReportedRef.current) {
+            lastReportedRef.current = parsed.status;
+            onStatusChangeRef.current?.(parsed.status, parsed.eta_min);
+          }
           if (parsed.status === 'DELIVERED' || parsed.status === 'CANCELLED') {
             source?.close();
           }
