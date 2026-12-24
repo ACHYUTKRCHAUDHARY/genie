@@ -6,6 +6,8 @@ import {
   verifyBearerToken,
   verifySessionCookie,
 } from '@twiggy/core';
+import { logger } from './middleware/logger';
+import { SECURITY_HEADERS } from './middleware/security';
 
 export function getClientIp(req: NextRequest): string {
   const fwd = req.headers.get('x-forwarded-for');
@@ -69,14 +71,16 @@ export async function requireUserId(
 
 export function handleRouteError(err: unknown): NextResponse {
   if (isAppError(err)) {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...SECURITY_HEADERS };
     if (err.statusCode === 401) {
       headers['WWW-Authenticate'] = 'Bearer';
     }
     return NextResponse.json(err.toJSON(), { status: err.statusCode, headers });
   }
 
-  console.error('Unhandled API error:', err instanceof Error ? err.message : 'unknown');
+  logger.error('unhandled_api_error', {
+    message: err instanceof Error ? err.message : 'unknown',
+  });
   return NextResponse.json(
     {
       error: {
@@ -85,6 +89,6 @@ export function handleRouteError(err: unknown): NextResponse {
         hint: 'Please try again.',
       },
     },
-    { status: 500 },
+    { status: 500, headers: { ...SECURITY_HEADERS } },
   );
 }

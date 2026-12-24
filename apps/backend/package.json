@@ -10,6 +10,7 @@
     "./*": "./src/*"
   },
   "scripts": {
+    "start": "tsx src/server.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit"
   },
