@@ -62,10 +62,31 @@ export async function createApiToken(
 }
 
 const TOKEN_CACHE_TTL_MS = 30_000;
+const TOKEN_CACHE_MAX_ENTRIES = 1_000;
 const tokenVerifyCache = new Map<
   string,
   { uid: string; tokenExpiresAtMs: number; cacheExpiresAtMs: number }
 >();
+
+function setTokenCache(
+  tokenHash: string,
+  entry: { uid: string; tokenExpiresAtMs: number; cacheExpiresAtMs: number },
+  nowMs: number,
+): void {
+  if (tokenVerifyCache.size >= TOKEN_CACHE_MAX_ENTRIES) {
+    for (const [k, v] of tokenVerifyCache) {
+      if (nowMs >= v.cacheExpiresAtMs || nowMs >= v.tokenExpiresAtMs) {
+        tokenVerifyCache.delete(k);
+      }
+    }
+    while (tokenVerifyCache.size >= TOKEN_CACHE_MAX_ENTRIES) {
+      const oldest = tokenVerifyCache.keys().next().value;
+      if (oldest === undefined) break;
+      tokenVerifyCache.delete(oldest);
+    }
+  }
+  tokenVerifyCache.set(tokenHash, entry);
+}
 
 export async function verifyBearerToken(
   authHeader: string | null | undefined,
@@ -127,11 +148,15 @@ export async function verifyBearerToken(
     );
   }
 
-  tokenVerifyCache.set(tokenHash, {
-    uid: row.userId,
-    tokenExpiresAtMs: row.expiresAt.getTime(),
-    cacheExpiresAtMs: nowMs + TOKEN_CACHE_TTL_MS,
-  });
+  setTokenCache(
+    tokenHash,
+    {
+      uid: row.userId,
+      tokenExpiresAtMs: row.expiresAt.getTime(),
+      cacheExpiresAtMs: nowMs + TOKEN_CACHE_TTL_MS,
+    },
+    nowMs,
+  );
 
   return { uid: row.userId, tokenHash };
 }

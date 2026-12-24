@@ -149,7 +149,23 @@ export async function revokeSessionCookie(rawSession: string | undefined): Promi
 }
 
 const PROFILE_CACHE_TTL_MS = 30_000;
+const PROFILE_CACHE_MAX_ENTRIES = 1_000;
 const profileCache = new Map<string, { profile: ProfileDoc | null; expiresAtMs: number }>();
+
+function setProfileCache(uid: string, profile: ProfileDoc | null): void {
+  const now = Date.now();
+  if (profileCache.size >= PROFILE_CACHE_MAX_ENTRIES) {
+    for (const [k, v] of profileCache) {
+      if (now >= v.expiresAtMs) profileCache.delete(k);
+    }
+    while (profileCache.size >= PROFILE_CACHE_MAX_ENTRIES) {
+      const oldest = profileCache.keys().next().value;
+      if (oldest === undefined) break;
+      profileCache.delete(oldest);
+    }
+  }
+  profileCache.set(uid, { profile, expiresAtMs: now + PROFILE_CACHE_TTL_MS });
+}
 
 export function invalidateProfileCache(uid: string): void {
   profileCache.delete(uid);
@@ -167,7 +183,7 @@ export async function getProfile(uid: string): Promise<ProfileDoc | null> {
     .where(eq(profiles.userId, uid))
     .limit(1);
   if (!row) {
-    profileCache.set(uid, { profile: null, expiresAtMs: Date.now() + PROFILE_CACHE_TTL_MS });
+    setProfileCache(uid, null);
     return null;
   }
 
@@ -183,7 +199,7 @@ export async function getProfile(uid: string): Promise<ProfileDoc | null> {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
-  profileCache.set(uid, { profile: doc, expiresAtMs: Date.now() + PROFILE_CACHE_TTL_MS });
+  setProfileCache(uid, doc);
   return doc;
 }
 
@@ -302,7 +318,7 @@ export async function saveProfile(
     updatedAt: now,
   };
   // Immediately update cache so stricter diet/allergens apply on the very next call.
-  profileCache.set(uid, { profile: saved, expiresAtMs: Date.now() + PROFILE_CACHE_TTL_MS });
+  setProfileCache(uid, saved);
   return saved;
 }
 

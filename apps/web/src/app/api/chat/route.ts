@@ -11,7 +11,12 @@ import {
 } from '@/lib/agent/constraints';
 import { parseChatIntent } from '@/lib/agent/intents';
 import { callMcpTool } from '@/lib/agent/mcp-client';
-import { handleRouteError, requireUserId } from '@/lib/http';
+import {
+  assertAllowedOrigin,
+  assertJsonContentType,
+  handleRouteError,
+  requireUserId,
+} from '@/lib/http';
 
 const ChatRequestSchema = z.object({
   chatId: z.string().min(1).max(100),
@@ -28,6 +33,17 @@ const sessionStore = new Map<string, ChatSessionState>();
 // Reuse short-lived internal MCP token per user for 5 min to avoid a DB INSERT per chat turn.
 const internalTokenCache = new Map<string, { token: string; expiresAtMs: number }>();
 
+const MAX_SESSION_ENTRIES = 1_000;
+const MAX_INTERNAL_TOKEN_ENTRIES = 500;
+
+function trimMap<T>(map: Map<string, T>, max: number): void {
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 async function getInternalMcpToken(uid: string): Promise<string> {
   const cached = internalTokenCache.get(uid);
   if (cached && Date.now() < cached.expiresAtMs) {
@@ -41,6 +57,7 @@ async function getInternalMcpToken(uid: string): Promise<string> {
     token,
     expiresAtMs: Date.now() + 5 * 60_000,
   });
+  trimMap(internalTokenCache, MAX_INTERNAL_TOKEN_ENTRIES);
   return token;
 }
 
@@ -50,6 +67,8 @@ function sessionKey(uid: string, chatId: string): string {
 
 export async function POST(req: NextRequest) {
   try {
+    assertAllowedOrigin(req);
+    assertJsonContentType(req);
     const { uid } = await requireUserId(req);
     const body = await req.json().catch(() => null);
     const parsed = ChatRequestSchema.safeParse(body);
@@ -140,6 +159,7 @@ export async function POST(req: NextRequest) {
     // 2. Extract and persist hard constraints in code.
     state.constraints = extractConstraints(message, state.constraints);
     sessionStore.set(key, state);
+    trimMap(sessionStore, MAX_SESSION_ENTRIES);
 
     // 2b. Handle multi-turn edits & one-question clarifications before searching.
     const intent = parseChatIntent(message);
