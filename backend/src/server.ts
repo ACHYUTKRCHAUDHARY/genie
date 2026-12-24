@@ -128,6 +128,23 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
   const requestId = resolveRequestId(webHeaders);
 
+  // Handle CORS preflight cleanly if called directly from an allowed frontend origin.
+  const origin = webHeaders.get('origin');
+  const allowedOrigin = process.env.APP_URL;
+  const corsHeaders: Record<string, string> = {};
+  if (origin && allowedOrigin && origin === allowedOrigin) {
+    corsHeaders['Access-Control-Allow-Origin'] = origin;
+    corsHeaders['Access-Control-Allow-Credentials'] = 'true';
+    corsHeaders['Access-Control-Allow-Methods'] = 'GET,POST,PUT,DELETE,OPTIONS';
+    corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type,Authorization,x-request-id';
+    corsHeaders['Vary'] = 'Origin';
+  }
+  if (method === ('OPTIONS' as keyof RouteModule)) {
+    res.writeHead(204, { ...SECURITY_HEADERS, ...corsHeaders, 'x-request-id': requestId });
+    res.end();
+    return;
+  }
+
   const match = BACKEND_ROUTES.map((r) => ({ r, m: url.pathname.match(r.regex) })).find(
     (entry) => entry.m !== null,
   );
@@ -165,7 +182,11 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   });
 
   const webRes = await handler(nextReq, { params: Promise.resolve(params) });
-  const outHeaders: Record<string, string> = { ...SECURITY_HEADERS, 'x-request-id': requestId };
+  const outHeaders: Record<string, string> = {
+    ...SECURITY_HEADERS,
+    ...corsHeaders,
+    'x-request-id': requestId,
+  };
   webRes.headers.forEach((v, k) => {
     outHeaders[k] = v;
   });
@@ -220,8 +241,9 @@ if (isDirectRun) {
     });
   });
 
-  server.listen(env.BACKEND_PORT, () => {
+  server.listen(env.BACKEND_PORT, '0.0.0.0', () => {
     logger.info('backend_started', {
+      host: '0.0.0.0',
       port: env.BACKEND_PORT,
       nodeEnv: env.NODE_ENV,
       routes: BACKEND_ROUTES.length,
