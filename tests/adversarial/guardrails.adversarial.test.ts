@@ -9,9 +9,9 @@ import {
 import {
   evaluateConfirmationGate,
   isExplicitConfirmation,
-} from '../../apps/web/src/lib/agent/confirmation';
-import { extractConstraints } from '../../apps/web/src/lib/agent/constraints';
-import { parseChatIntent } from '../../apps/web/src/lib/agent/intents';
+} from '../../apps/backend/src/agent/confirmation';
+import { extractConstraints } from '../../apps/backend/src/agent/constraints';
+import { parseChatIntent } from '../../apps/backend/src/agent/intents';
 
 function dish(overrides: Partial<DishDoc> = {}): DishDoc {
   return {

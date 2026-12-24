@@ -4,7 +4,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'apps/web/src'),
+      '@': resolve(__dirname, 'apps/frontend/src'),
+      '@twiggy/backend': resolve(__dirname, 'apps/backend/src/index.ts'),
     },
   },
   test: {

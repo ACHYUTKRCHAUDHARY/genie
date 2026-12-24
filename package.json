@@ -8,8 +8,8 @@
   "scripts": {
     "db:push": "pnpm --filter @twiggy/core exec drizzle-kit push --force",
     "db:seed": "tsx data/seed.ts",
-    "dev": "pnpm --filter @twiggy/web dev",
-    "build": "pnpm --filter @twiggy/core build && pnpm --filter @twiggy/web build",
+    "dev": "pnpm --filter @twiggy/frontend dev",
+    "build": "pnpm --filter @twiggy/core build && pnpm --filter @twiggy/backend build && pnpm --filter @twiggy/frontend build",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
     "test": "vitest run",

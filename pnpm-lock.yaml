@@ -30,11 +30,30 @@ importers:
         specifier: ^3.1.2
         version: 3.2.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)
 
-  apps/web:
+  apps/backend:
     dependencies:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.3
         version: 1.32.3(zod@3.25.76)
+      '@twiggy/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      zod:
+        specifier: ^3.24.4
+        version: 3.25.76
+    devDependencies:
+      next:
+        specifier: 15.3.1
+        version: 15.3.1(@opentelemetry/api@1.10.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+
+  apps/frontend:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.3
+        version: 1.32.3(zod@3.25.76)
+      '@twiggy/backend':
+        specifier: workspace:*
+        version: link:../backend
       '@twiggy/core':
         specifier: workspace:*
         version: link:../../packages/core
