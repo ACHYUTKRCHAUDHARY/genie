@@ -10,8 +10,8 @@ import {
   resetCatalogueCache,
   searchRestaurants,
   seedDataset,
-} from '../packages/core/src/index';
-import { extractConstraints } from '../apps/web/src/lib/agent/constraints';
+} from '../backend/src/core/index';
+import { extractConstraints } from '../backend/src/agent/constraints';
 import { evaluateIntent } from './checks';
 import { loadIntents } from './load';
 import { scriptedUserReply } from './user';

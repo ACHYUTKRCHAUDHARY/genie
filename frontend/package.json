@@ -9,15 +9,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.3",
-    "@twiggy/backend": "workspace:*",
-    "@twiggy/core": "workspace:*",
-    "ai": "^7.1.17",
     "lucide-react": "^1.95.0",
     "next": "15.3.1",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "zod": "^3.24.4"
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",

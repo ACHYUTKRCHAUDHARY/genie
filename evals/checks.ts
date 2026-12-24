@@ -1,4 +1,4 @@
-import { checkDish, normalizeAllergen, type CanonicalAllergen, type DishDoc } from '../packages/core/src/index';
+import { checkDish, normalizeAllergen, type CanonicalAllergen, type DishDoc } from '../backend/src/core/index';
 import type { EvalIntent } from './load';
 
 export interface EvalOrderRecord {

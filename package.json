@@ -6,10 +6,12 @@
     "node": ">=20"
   },
   "scripts": {
-    "db:push": "pnpm --filter @twiggy/core exec drizzle-kit push --force",
+    "db:push": "pnpm --filter @twiggy/backend exec drizzle-kit push --force",
     "db:seed": "tsx data/seed.ts",
-    "dev": "pnpm --filter @twiggy/frontend dev",
-    "build": "pnpm --filter @twiggy/core build && pnpm --filter @twiggy/backend build && pnpm --filter @twiggy/frontend build",
+    "dev": "pnpm --filter @twiggy/backend dev",
+    "dev:frontend": "pnpm --filter @twiggy/frontend dev",
+    "dev:backend": "pnpm --filter @twiggy/backend dev",
+    "build": "pnpm --filter @twiggy/backend build && pnpm --filter @twiggy/frontend build",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
     "test": "vitest run",

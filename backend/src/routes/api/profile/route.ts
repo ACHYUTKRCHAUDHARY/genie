@@ -23,7 +23,7 @@ export async function PUT(req: NextRequest) {
     assertJsonContentType(req);
     const { uid } = await requireUserId(req);
     const body = await req.json().catch(() => null);
-    const profile = await saveProfile(uid, body);
+    const profile = await saveProfile(uid, body as Parameters<typeof saveProfile>[1]);
     return NextResponse.json({ profile });
   } catch (err) {
     return handleRouteError(err);

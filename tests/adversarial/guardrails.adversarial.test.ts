@@ -5,13 +5,13 @@ import {
   mergeConstraints,
   sanitizeName,
   type DishDoc,
-} from '../../packages/core/src/index';
+} from '../../backend/src/core/index';
 import {
   evaluateConfirmationGate,
   isExplicitConfirmation,
-} from '../../apps/backend/src/agent/confirmation';
-import { extractConstraints } from '../../apps/backend/src/agent/constraints';
-import { parseChatIntent } from '../../apps/backend/src/agent/intents';
+} from '../../backend/src/agent/confirmation';
+import { extractConstraints } from '../../backend/src/agent/constraints';
+import { parseChatIntent } from '../../backend/src/agent/intents';
 
 function dish(overrides: Partial<DishDoc> = {}): DishDoc {
   return {

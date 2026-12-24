@@ -1,4 +1,4 @@
-import { seedDataset } from '../packages/core/src/index';
+import { seedDataset } from '../backend/src/core/index';
 
 seedDataset()
   .then((summary) => {

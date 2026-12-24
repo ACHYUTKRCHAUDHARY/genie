@@ -4,7 +4,7 @@ import {
   resetCatalogueCache,
   seedDataset,
 } from '@twiggy/core';
-import { POST } from '../../../frontend/src/app/mcp/route';
+import { POST } from '../routes/mcp/route';
 
 const INJECTED_RESTAURANT_IDS = [
   'R007',

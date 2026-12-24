@@ -4,8 +4,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'apps/frontend/src'),
-      '@twiggy/backend': resolve(__dirname, 'apps/backend/src/index.ts'),
+      '@': resolve(__dirname, 'frontend/src'),
+      '@twiggy/core': resolve(__dirname, 'backend/src/core/index.ts'),
+      '@twiggy/backend': resolve(__dirname, 'backend/src/index.ts'),
     },
   },
   test: {
@@ -14,8 +15,8 @@ export default defineConfig({
     testTimeout: 30_000,
     hookTimeout: 30_000,
     include: [
-      'packages/**/*.test.ts',
-      'apps/**/*.test.ts',
+      'backend/**/*.test.ts',
+      'frontend/**/*.test.ts',
       'evals/**/*.test.ts',
       'tests/**/*.test.ts',
     ],
