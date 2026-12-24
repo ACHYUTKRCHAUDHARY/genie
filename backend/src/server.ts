@@ -1,12 +1,92 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { closeDb, getPool, isAppError, SlidingWindowRateLimiter, verifyBearerToken } from '@twiggy/core';
+import { NextRequest } from 'next/server';
+import { closeDb } from './core/db';
 import { loadBackendEnv } from './config/env';
-import { createTwiggyMcpServer } from './mcp/server';
 import { logger } from './middleware/logger';
 import { resolveRequestId, SECURITY_HEADERS } from './middleware/security';
 
-const mcpLimiter = new SlidingWindowRateLimiter(120, 60_000);
+import * as authLogin from './routes/api/auth/login/route';
+import * as authSession from './routes/api/auth/session/route';
+import * as authSignup from './routes/api/auth/signup/route';
+import * as cart from './routes/api/cart/route';
+import * as cartItems from './routes/api/cart/items/route';
+import * as chat from './routes/api/chat/route';
+import * as chatConfirm from './routes/api/chat/confirm/route';
+import * as evalToken from './routes/api/eval/token/route';
+import * as group from './routes/api/group/route';
+import * as groupCode from './routes/api/group/[code]/route';
+import * as groupCodeItems from './routes/api/group/[code]/items/route';
+import * as groupCodePlace from './routes/api/group/[code]/place/route';
+import * as orders from './routes/api/orders/route';
+import * as ordersPreview from './routes/api/orders/preview/route';
+import * as ordersUsual from './routes/api/orders/usual/route';
+import * as orderId from './routes/api/orders/[id]/route';
+import * as orderIdCancel from './routes/api/orders/[id]/cancel/route';
+import * as orderIdEvents from './routes/api/orders/[id]/events/route';
+import * as profile from './routes/api/profile/route';
+import * as restaurants from './routes/api/restaurants/route';
+import * as restaurantMenu from './routes/api/restaurants/[id]/menu/route';
+import * as tokens from './routes/api/tokens/route';
+import * as tokenHash from './routes/api/tokens/[hash]/route';
+import * as health from './routes/health/route';
+import * as mcp from './routes/mcp/route';
+
+type Handler = (
+  req: NextRequest,
+  context: { params: Promise<Record<string, string>> },
+) => Promise<Response> | Response;
+
+interface RouteModule {
+  GET?: Handler;
+  POST?: Handler;
+  PUT?: Handler;
+  DELETE?: Handler;
+}
+
+interface CompiledRoute {
+  regex: RegExp;
+  keys: string[];
+  mod: RouteModule;
+}
+
+function compile(pattern: string, mod: unknown): CompiledRoute {
+  const keys: string[] = [];
+  const regexStr = pattern.replace(/:([a-zA-Z0-9_]+)/g, (_, key: string) => {
+    keys.push(key);
+    return '([^/]+)';
+  });
+  return { regex: new RegExp(`^${regexStr}$`), keys, mod: mod as RouteModule };
+}
+
+export const BACKEND_ROUTES: CompiledRoute[] = [
+  compile('/health', health),
+  compile('/mcp', mcp),
+  compile('/api/auth/login', authLogin),
+  compile('/api/auth/signup', authSignup),
+  compile('/api/auth/session', authSession),
+  compile('/api/profile', profile),
+  compile('/api/tokens', tokens),
+  compile('/api/tokens/:hash', tokenHash),
+  compile('/api/eval/token', evalToken),
+  compile('/api/restaurants', restaurants),
+  compile('/api/restaurants/:id/menu', restaurantMenu),
+  compile('/api/cart', cart),
+  compile('/api/cart/items', cartItems),
+  compile('/api/orders', orders),
+  compile('/api/orders/preview', ordersPreview),
+  compile('/api/orders/usual', ordersUsual),
+  compile('/api/orders/:id', orderId),
+  compile('/api/orders/:id/cancel', orderIdCancel),
+  compile('/api/orders/:id/events', orderIdEvents),
+  compile('/api/chat', chat),
+  compile('/api/chat/confirm', chatConfirm),
+  compile('/api/group', group),
+  compile('/api/group/:code', groupCode),
+  compile('/api/group/:code/items', groupCodeItems),
+  compile('/api/group/:code/place', groupCodePlace),
+];
+
+const MAX_BODY_BYTES = 256 * 1024;
 
 function writeJson(res: ServerResponse, status: number, body: unknown, requestId: string): void {
   res.writeHead(status, {
@@ -17,27 +97,30 @@ function writeJson(res: ServerResponse, status: number, body: unknown, requestId
   res.end(JSON.stringify(body));
 }
 
-async function readBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<string> {
+async function readBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > maxBytes) {
+      if (size > MAX_BODY_BYTES) {
         reject(new Error('PAYLOAD_TOO_LARGE'));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
 
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const startedAt = Date.now();
   const host = req.headers.host ?? 'localhost:4000';
   const url = new URL(req.url ?? '/', `http://${host}`);
+  const method = (req.method ?? 'GET').toUpperCase() as keyof RouteModule;
+
   const webHeaders = new Headers();
   for (const [k, v] of Object.entries(req.headers)) {
     if (typeof v === 'string') webHeaders.set(k, v);
@@ -45,93 +128,80 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
   const requestId = resolveRequestId(webHeaders);
 
-  if (url.pathname === '/health' && req.method === 'GET') {
-    if (url.searchParams.get('deep') === '1') {
-      try {
-        await getPool().query('SELECT 1');
-        writeJson(res, 200, { status: 'ok', service: 'twiggy-backend', db: 'ok' }, requestId);
-      } catch {
-        writeJson(res, 503, { status: 'degraded', service: 'twiggy-backend', db: 'unreachable' }, requestId);
-      }
-      return;
-    }
-    writeJson(res, 200, { status: 'ok', service: 'twiggy-backend' }, requestId);
+  const match = BACKEND_ROUTES.map((r) => ({ r, m: url.pathname.match(r.regex) })).find(
+    (entry) => entry.m !== null,
+  );
+  if (!match || !match.m) {
+    writeJson(res, 404, { error: { code: 'NOT_FOUND', message: 'Route not found.' } }, requestId);
     return;
   }
 
-  if (url.pathname === '/mcp' && (req.method === 'POST' || req.method === 'GET' || req.method === 'DELETE')) {
-    let uid: string;
-    let tokenHash: string;
+  const handler = match.r.mod[method];
+  if (!handler) {
+    writeJson(res, 405, { error: { code: 'INVALID_INPUT', message: `Method ${method} not allowed.` } }, requestId);
+    return;
+  }
+
+  const params: Record<string, string> = {};
+  for (let i = 0; i < match.r.keys.length; i++) {
+    params[match.r.keys[i]!] = decodeURIComponent(match.m[i + 1] ?? '');
+  }
+
+  let body: Uint8Array | undefined;
+  if (method !== 'GET' && method !== 'DELETE') {
     try {
-      const auth = await verifyBearerToken(webHeaders.get('authorization'));
-      uid = auth.uid;
-      tokenHash = auth.tokenHash;
-    } catch (err) {
-      const status = isAppError(err) ? err.statusCode : 401;
-      const message = isAppError(err) ? err.message : 'Unauthorized';
-      res.writeHead(status, {
-        ...SECURITY_HEADERS,
-        'Content-Type': 'application/json; charset=utf-8',
-        'WWW-Authenticate': 'Bearer',
-        'x-request-id': requestId,
-      });
-      res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message } }));
+      const buf = await readBody(req);
+      if (buf.length > 0) body = new Uint8Array(buf);
+    } catch {
+      writeJson(res, 413, { error: { code: 'INVALID_INPUT', message: 'Request body too large.' } }, requestId);
       return;
     }
+  }
 
-    const rl = mcpLimiter.check(tokenHash);
-    if (!rl.allowed) {
-      res.writeHead(429, {
-        ...SECURITY_HEADERS,
-        'Content-Type': 'application/json; charset=utf-8',
-        'Retry-After': String(rl.retryAfterSec),
-        'x-request-id': requestId,
-      });
-      res.end(JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'Too many MCP requests.' } }));
-      return;
-    }
+  const nextReq = new NextRequest(url.toString(), {
+    method,
+    headers: webHeaders,
+    ...(body !== undefined ? { body: body as unknown as ConstructorParameters<typeof NextRequest>[1] extends { body?: infer B } ? B : never } : {}),
+  });
 
-    let body: string | undefined;
-    if (req.method === 'POST') {
-      try {
-        body = await readBody(req);
-      } catch {
-        writeJson(res, 413, { error: { code: 'INVALID_INPUT', message: 'Request body too large.' } }, requestId);
-        return;
+  const webRes = await handler(nextReq, { params: Promise.resolve(params) });
+  const outHeaders: Record<string, string> = { ...SECURITY_HEADERS, 'x-request-id': requestId };
+  webRes.headers.forEach((v, k) => {
+    outHeaders[k] = v;
+  });
+
+  const contentType = webRes.headers.get('content-type') ?? '';
+  res.writeHead(webRes.status, outHeaders);
+
+  if (contentType.includes('text/event-stream') && webRes.body) {
+    const reader = webRes.body.getReader();
+    const abort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    req.on('close', abort);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) res.write(value);
       }
-    }
-
-    const webReq = new Request(url.toString(), {
-      method: req.method,
-      headers: webHeaders,
-      ...(body !== undefined ? { body } : {}),
-    });
-
-    const server = createTwiggyMcpServer(uid);
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-    });
-    try {
-      await server.connect(transport);
-      const webRes = await transport.handleRequest(webReq);
-      const outHeaders: Record<string, string> = { ...SECURITY_HEADERS, 'x-request-id': requestId };
-      webRes.headers.forEach((v, k) => {
-        outHeaders[k] = v;
-      });
-      res.writeHead(webRes.status, outHeaders);
-      const buf = Buffer.from(await webRes.arrayBuffer());
-      res.end(buf);
-    } catch (err) {
-      logger.error('mcp_server_error', {
-        requestId,
-        message: err instanceof Error ? err.message : 'unknown',
-      });
-      writeJson(res, 500, { error: { code: 'INTERNAL_ERROR', message: 'MCP request failed.' } }, requestId);
+    } finally {
+      req.off('close', abort);
+      res.end();
     }
     return;
   }
 
-  writeJson(res, 404, { error: { code: 'NOT_FOUND', message: 'Route not found.' } }, requestId);
+  const outBuf = Buffer.from(await webRes.arrayBuffer());
+  res.end(outBuf);
+
+  logger.info('http_request', {
+    requestId,
+    method,
+    path: url.pathname,
+    status: webRes.status,
+    durationMs: Date.now() - startedAt,
+  });
 }
 
 const isDirectRun =
@@ -151,7 +221,11 @@ if (isDirectRun) {
   });
 
   server.listen(env.BACKEND_PORT, () => {
-    logger.info('backend_started', { port: env.BACKEND_PORT, nodeEnv: env.NODE_ENV });
+    logger.info('backend_started', {
+      port: env.BACKEND_PORT,
+      nodeEnv: env.NODE_ENV,
+      routes: BACKEND_ROUTES.length,
+    });
   });
 
   const shutdown = (signal: string) => {
